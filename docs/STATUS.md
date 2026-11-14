@@ -15,7 +15,7 @@ Built overnight (2026-11-14) from `PLAN-apiary.md`. Runs at
   answering. Fetch API is implemented in the provider but not used by prompts yet.
 - Verifier judges every task against its stated done criterion; a fail re-opens
   the task. Completion is evidence-based, not self-certified.
-- Runtime caps: 120k tokens/run, 30k/agent, 120 messages, 6 turns/agent, 3 searches/agent.
+- Runtime caps: 600k tokens/run, 150k/agent, 400 messages, 12 turns/agent, 10 searches/agent.
 - Live token totals, elapsed time, plan checklist, agent detail pane, mobile avatar strip.
 - Scripted "Demo swarm" mode for a zero-cost rehearsal.
 

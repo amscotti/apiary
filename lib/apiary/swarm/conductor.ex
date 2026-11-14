@@ -24,8 +24,8 @@ defmodule Apiary.Swarm.Conductor do
     "orchestra" => "Orion",
     "you" => "You"
   }
-  @stall_warn_ms 90_000
-  @stall_fail_ms 180_000
+  @stall_warn_ms 180_000
+  @stall_fail_ms 480_000
 
   def start_link(opts) do
     GenServer.start_link(__MODULE__, opts, name: Keyword.fetch!(opts, :name))

@@ -75,11 +75,12 @@ Apiary.Swarm.RunSupervisor          │
 | `APIARY_MODEL_VERIFIER` | same as model | optional verifier model |
 | `APIARY_SEARCH` | `on` | set `off` to disable search |
 | `APIARY_MAX_AGENTS` | `6` | plan cap |
-| `APIARY_MAX_CONCURRENCY` | `4` | active agents |
-| `APIARY_MAX_TOKENS_RUN` | `120000` | hard run budget |
-| `APIARY_MAX_TOKENS_AGENT` | `30000` | hard per-agent budget |
-| `APIARY_MAX_MESSAGES` | `120` | board cap |
-| `APIARY_MAX_TURNS_AGENT` | `6` | conversation cap |
+| `APIARY_MAX_CONCURRENCY` | `6` | active agents |
+| `APIARY_MAX_TOKENS_RUN` | `600000` | hard run budget |
+| `APIARY_MAX_TOKENS_AGENT` | `150000` | hard per-agent budget |
+| `APIARY_MAX_MESSAGES` | `400` | board cap |
+| `APIARY_MAX_TURNS_AGENT` | `12` | conversation cap |
+| `APIARY_MAX_SEARCHES_AGENT` | `10` | search cap |
 
 Search is billed by DeepSeek per successful request ($0.75 / 1,000, confirmed in
 their docs). A run with four agents and two searches costs well under a cent at

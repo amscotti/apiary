@@ -72,10 +72,10 @@ end
 
 config :apiary, :limits,
   max_agents: String.to_integer(System.get_env("APIARY_MAX_AGENTS") || "6"),
-  max_concurrency: String.to_integer(System.get_env("APIARY_MAX_CONCURRENCY") || "4"),
-  max_tokens_per_run: String.to_integer(System.get_env("APIARY_MAX_TOKENS_RUN") || "120000"),
-  max_tokens_per_agent: String.to_integer(System.get_env("APIARY_MAX_TOKENS_AGENT") || "30000"),
-  max_messages: String.to_integer(System.get_env("APIARY_MAX_MESSAGES") || "120"),
-  max_turns_per_agent: String.to_integer(System.get_env("APIARY_MAX_TURNS_AGENT") || "6"),
-  max_reply_depth: 8,
-  max_searches_per_agent: String.to_integer(System.get_env("APIARY_MAX_SEARCHES_AGENT") || "3")
+  max_concurrency: String.to_integer(System.get_env("APIARY_MAX_CONCURRENCY") || "6"),
+  max_tokens_per_run: String.to_integer(System.get_env("APIARY_MAX_TOKENS_RUN") || "600000"),
+  max_tokens_per_agent: String.to_integer(System.get_env("APIARY_MAX_TOKENS_AGENT") || "150000"),
+  max_messages: String.to_integer(System.get_env("APIARY_MAX_MESSAGES") || "400"),
+  max_turns_per_agent: String.to_integer(System.get_env("APIARY_MAX_TURNS_AGENT") || "12"),
+  max_reply_depth: 12,
+  max_searches_per_agent: String.to_integer(System.get_env("APIARY_MAX_SEARCHES_AGENT") || "10")

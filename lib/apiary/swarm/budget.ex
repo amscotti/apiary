@@ -7,13 +7,13 @@ defmodule Apiary.Swarm.Budget do
   def limits do
     Application.get_env(:apiary, :limits, [])
     |> Keyword.put_new(:max_agents, 6)
-    |> Keyword.put_new(:max_concurrency, 4)
-    |> Keyword.put_new(:max_tokens_per_run, 120_000)
-    |> Keyword.put_new(:max_tokens_per_agent, 30_000)
-    |> Keyword.put_new(:max_messages, 120)
-    |> Keyword.put_new(:max_turns_per_agent, 6)
-    |> Keyword.put_new(:max_reply_depth, 8)
-    |> Keyword.put_new(:max_searches_per_agent, 3)
+    |> Keyword.put_new(:max_concurrency, 6)
+    |> Keyword.put_new(:max_tokens_per_run, 600_000)
+    |> Keyword.put_new(:max_tokens_per_agent, 150_000)
+    |> Keyword.put_new(:max_messages, 400)
+    |> Keyword.put_new(:max_turns_per_agent, 12)
+    |> Keyword.put_new(:max_reply_depth, 12)
+    |> Keyword.put_new(:max_searches_per_agent, 10)
   end
 
   def get(key), do: Keyword.fetch!(limits(), key)

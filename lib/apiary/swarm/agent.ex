@@ -172,7 +172,7 @@ defmodule Apiary.Swarm.Agent do
         end)
       end)
 
-    Process.send_after(self(), {:turn_deadline, task_ref.ref}, 150_000)
+    Process.send_after(self(), {:turn_deadline, task_ref.ref}, 300_000)
 
     update_status(state, :thinking, "Reading the board")
 
