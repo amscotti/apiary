@@ -1,0 +1,22 @@
+import Config
+
+config :apiary, Apiary.Repo,
+  database: Path.expand("../apiary_test.db", __DIR__),
+  pool: Ecto.Adapters.SQL.Sandbox,
+  pool_size: 1,
+  journal_mode: :wal,
+  busy_timeout: 5000
+
+config :apiary, ApiaryWeb.Endpoint,
+  http: [ip: {127, 0, 0, 1}, port: 4002],
+  secret_key_base: "testSecretKeyBaseForApiaryOnly1234567890abcdefghijklmnopqrstuvwxyz",
+  server: false
+
+config :logger, level: :warning
+config :phoenix, :plug_init_mode, :runtime
+
+config :apiary, :scripted, delay_ms: 0
+config :apiary, :search, provider: Apiary.Search.Stub
+
+config :phoenix_live_view, enable_expensive_runtime_checks: true
+config :phoenix, sort_verified_routes_query_params: true

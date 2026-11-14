@@ -1,0 +1,136 @@
+defmodule Apiary.Board.Envelope do
+  @moduledoc """
+  The one shape every board post takes. Validation happens at a single ingress
+  (Board.Server), which stamps identity and sequence number.
+  """
+
+  @enforce_keys [:run_id, :seq, :sender_key, :kind, :body]
+  defstruct [
+    :id,
+    :run_id,
+    :seq,
+    :sender_key,
+    :sender_name,
+    :sender_role,
+    :kind,
+    :task_key,
+    :in_reply_to,
+    :recipients,
+    :body,
+    :taint,
+    :tokens_in,
+    :tokens_out,
+    :meta,
+    :created_at
+  ]
+
+  @kinds Apiary.Runs.Message.kinds()
+  @max_body 12_000
+
+  def kinds, do: @kinds
+
+  @doc """
+  Builds a validated envelope. `caller` is a roster entry resolved by the board
+  from the calling process's registered key — never from the payload.
+  """
+  def build(attrs, caller, roster, seq) do
+    with {:ok, kind} <- fetch_kind(attrs),
+         {:ok, body} <- fetch_body(attrs),
+         :ok <- reject_sender(attrs),
+         {:ok, recipients, unknown} <- recipients(attrs, body, roster),
+         :ok <- validate_capabilities(attrs) do
+      meta = attrs[:meta] || %{}
+
+      meta =
+        if unknown == [] do
+          meta
+        else
+          Map.put(meta, "unknown_mentions", unknown)
+        end
+
+      {:ok,
+       %__MODULE__{
+         id: Ecto.UUID.generate(),
+         run_id: attrs.run_id,
+         seq: seq,
+         sender_key: caller.key,
+         sender_name: caller.name,
+         sender_role: caller.role,
+         kind: kind,
+         task_key: attrs[:task_key],
+         in_reply_to: attrs[:in_reply_to],
+         recipients: recipients,
+         body: body,
+         taint: attrs[:taint] || :trusted,
+         tokens_in: attrs[:tokens_in] || 0,
+         tokens_out: attrs[:tokens_out] || 0,
+         meta: meta
+       }}
+    end
+  end
+
+  defp fetch_kind(attrs) do
+    case attrs[:kind] do
+      nil -> {:error, :missing_kind}
+      kind when kind in @kinds -> {:ok, kind}
+      other -> {:error, {:unknown_kind, other}}
+    end
+  end
+
+  defp fetch_body(attrs) do
+    body = attrs[:body]
+
+    cond do
+      not is_binary(body) -> {:error, :missing_body}
+      String.trim(body) == "" -> {:error, :empty_body}
+      String.length(body) > @max_body -> {:error, :body_too_long}
+      true -> {:ok, body}
+    end
+  end
+
+  # Identity is runtime-stamped. A payload that tries to set it is rejected
+  # rather than silently overridden, so the attempt is visible in logs/tests.
+  defp reject_sender(attrs) do
+    if Map.has_key?(attrs, :sender_key) or Map.has_key?(attrs, :sender_name) do
+      {:error, :sender_spoofing}
+    else
+      :ok
+    end
+  end
+
+  defp validate_capabilities(attrs) do
+    case attrs[:capabilities] do
+      nil -> :ok
+      [] -> :ok
+      _ -> {:error, :capabilities_not_supported}
+    end
+  end
+
+  defp recipients(attrs, body, roster) do
+    explicit = normalize_keys(attrs[:to] || attrs[:recipients] || [])
+    mentioned = Apiary.Board.Mentions.parse(body)
+    keys = Enum.uniq(explicit ++ mentioned)
+    known = Enum.filter(keys, &Map.has_key?(roster, &1))
+    unknown = Enum.reject(keys, &Map.has_key?(roster, &1))
+    {:ok, known, unknown}
+  end
+
+  defp normalize_keys(list) when is_list(list) do
+    list
+    |> Enum.map(&to_string/1)
+    |> Enum.map(&String.trim_leading(&1, "@"))
+    |> Enum.map(&String.downcase/1)
+    |> Enum.reject(&(&1 in ["all", "group", "board", ""]))
+  end
+
+  defp normalize_keys(_), do: []
+
+  @doc "Derived taint is the max of inputs; a message cannot launder it away."
+  def derive_taint(taints) do
+    cond do
+      Enum.any?(taints, &(&1 == :derived)) -> :derived
+      Enum.any?(taints, &(&1 == :untrusted)) -> :untrusted
+      true -> :trusted
+    end
+  end
+end

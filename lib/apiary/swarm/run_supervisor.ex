@@ -1,0 +1,31 @@
+defmodule Apiary.Swarm.RunSupervisor do
+  @moduledoc """
+  One supervision tree per run: board writer first, agents in their own subtree,
+  conductor last. The writer is deliberately outside the agent supervisor, so a
+  crashing agent cannot take the log with it.
+  """
+
+  use Supervisor
+
+  alias Apiary.Swarm.Names
+
+  def start_link(opts) do
+    run = Keyword.fetch!(opts, :run)
+    Supervisor.start_link(__MODULE__, run, name: Names.run_supervisor(run.public_id))
+  end
+
+  @impl true
+  def init(run) do
+    children = [
+      {Apiary.Board.Server, run: run, name: Names.board(run.public_id), restart: :permanent},
+      {DynamicSupervisor, name: Names.agent_supervisor(run.public_id), strategy: :one_for_one},
+      {Apiary.Swarm.Conductor,
+       run: run,
+       name: Names.conductor(run.public_id),
+       board: Names.board(run.public_id),
+       agent_supervisor: Names.agent_supervisor(run.public_id)}
+    ]
+
+    Supervisor.init(children, strategy: :one_for_all, max_restarts: 2, max_seconds: 30)
+  end
+end
