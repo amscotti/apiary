@@ -91,4 +91,64 @@ defmodule Apiary.Swarm.PlanTest do
   test "rejects prose with no JSON object" do
     assert {:error, ["no JSON object found"]} = Plan.parse("I would rather not.", 6)
   end
+
+  test "rescues a plan where every worker forbids the final ranking" do
+    json =
+      plan_json(%{
+        "tasks" => [
+          %{
+            "key" => "research",
+            "agent" => "@scout",
+            "title" => "Find evidence",
+            "owns" => ["sources"],
+            "must_not_touch" => ["final ranking"],
+            "done" => "three sources",
+            "depends_on" => []
+          },
+          %{
+            "key" => "draft",
+            "agent" => "@maker",
+            "title" => "Rank the options",
+            "owns" => ["options"],
+            "must_not_touch" => ["final ranking", "verification"],
+            "done" => "a ranking",
+            "depends_on" => ["research"]
+          }
+        ]
+      })
+
+    assert {:ok, plan, verify} = Plan.parse(json, 6)
+    last = List.last(plan.tasks)
+    assert "final synthesis and ranked recommendation" in last.owns
+    refute Enum.any?(last.must_not_touch, &String.match?(&1, ~r/ranking/i))
+    assert verify.owns == ["verdict", "evidence check"]
+  end
+
+  test "verifier task is sanitized to judging only" do
+    json =
+      plan_json(%{
+        "tasks" => [
+          %{
+            "key" => "research",
+            "agent" => "@scout",
+            "title" => "Find evidence",
+            "depends_on" => []
+          },
+          %{
+            "key" => "verify",
+            "agent" => "@verifier",
+            "role" => "VERIFY",
+            "title" => "Verify and rank",
+            "owns" => ["verdict", "final ranking"],
+            "must_not_touch" => ["rewriting the memo"],
+            "done" => "a verdict and a ranking",
+            "depends_on" => ["research"]
+          }
+        ]
+      })
+
+    assert {:ok, _plan, verify} = Plan.parse(json, 6)
+    assert verify.owns == ["verdict", "evidence check"]
+    assert verify.depends_on == ["research"]
+  end
 end

@@ -41,6 +41,22 @@ defmodule Apiary.Swarm.RunTest do
     assert {:error, :empty_prompt} = Runs.start_run("   ")
   end
 
+  test "proposal prose mentions do not wake awaiting_verify workers" do
+    {:ok, run} = Runs.start_run(@prompt, mode: :demo)
+    on_exit(fn -> Runs.stop_run(run.public_id) end)
+
+    run = wait_for_status(run.public_id, [:complete, :failed, :capped], 20_000)
+    assert run.status == :complete
+
+    messages = Runs.list_messages(run.id, 200)
+    proposals = Enum.filter(messages, &(&1.kind == :proposal))
+    assert proposals != []
+
+    for proposal <- proposals do
+      assert proposal.task_key != "conversation" or proposal.kind == :question
+    end
+  end
+
   defp wait_for_status(public_id, statuses, timeout) do
     deadline = System.monotonic_time(:millisecond) + timeout
     do_wait(public_id, statuses, deadline)

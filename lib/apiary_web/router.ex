@@ -19,6 +19,8 @@ defmodule ApiaryWeb.Router do
 
     live "/", SwarmLive, :index
     live "/runs/:id", SwarmLive, :run
+
+    get "/runs/:id/artifacts/:name", ArtifactController, :show
   end
 
   scope "/", ApiaryWeb do

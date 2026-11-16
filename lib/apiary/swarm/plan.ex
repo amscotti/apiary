@@ -16,6 +16,7 @@ defmodule Apiary.Swarm.Plan do
          :ok <- validate_keys(tasks),
          :ok <- validate_deps(tasks) do
       {verifier_tasks, worker_tasks} = Enum.split_with(tasks, &(&1.agent == "verifier"))
+      worker_tasks = ensure_synthesis_owner(worker_tasks)
 
       # Every worker task must be judged; a model that omits one does not get to
       # leave it unverified forever. Order follows the plan, not the model's list.
@@ -23,8 +24,16 @@ defmodule Apiary.Swarm.Plan do
 
       verify_task =
         case verifier_tasks do
-          [task | _] -> task
-          [] -> synthetic_verifier_task(covers)
+          [task | _] ->
+            %{
+              task
+              | owns: ["verdict", "evidence check"],
+                must_not_touch: ["rewriting the work"],
+                depends_on: covers
+            }
+
+          [] ->
+            synthetic_verifier_task(covers)
         end
 
       if worker_tasks == [] do
@@ -160,6 +169,36 @@ defmodule Apiary.Swarm.Plan do
       done: "One verdict per task, each with a concrete reason.",
       depends_on: covers
     }
+  end
+
+  defp ensure_synthesis_owner([]), do: []
+
+  defp ensure_synthesis_owner(worker_tasks) do
+    ranking_re = ~r/\b(final\s+rank|ranking|recommendation)\b/i
+
+    all_forbid_ranking? =
+      Enum.all?(worker_tasks, fn t ->
+        Enum.any?(t.must_not_touch, &Regex.match?(ranking_re, &1))
+      end)
+
+    any_owns_ranking? =
+      Enum.any?(worker_tasks, fn t ->
+        Enum.any?(t.owns, &Regex.match?(ranking_re, &1))
+      end)
+
+    if all_forbid_ranking? and not any_owns_ranking? do
+      {init, [last]} = Enum.split(worker_tasks, length(worker_tasks) - 1)
+
+      updated_last = %{
+        last
+        | owns: Enum.uniq(last.owns ++ ["final synthesis and ranked recommendation"]),
+          must_not_touch: Enum.reject(last.must_not_touch, &Regex.match?(ranking_re, &1))
+      }
+
+      init ++ [updated_last]
+    else
+      worker_tasks
+    end
   end
 
   defp normalize_key(nil), do: ""

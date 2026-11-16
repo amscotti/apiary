@@ -63,23 +63,34 @@ defmodule ApiaryWeb.CoreComponents do
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
-      class="toast toast-top toast-end z-50"
+      class="fixed top-4 right-4 z-50 w-80 sm:w-96"
       {@rest}
     >
       <div class={[
-        "alert w-80 sm:w-96 max-w-80 sm:max-w-96 text-wrap",
-        @kind == :info && "alert-info",
-        @kind == :error && "alert-error"
+        "flex items-start gap-3 rounded-xl border px-4 py-3 text-[13px] shadow-3 backdrop-blur-md",
+        @kind == :info && "border-working/30 bg-surface-2/95 text-ink",
+        @kind == :error && "border-failed/40 bg-surface-2/95 text-ink"
       ]}>
-        <.icon :if={@kind == :info} name="hero-information-circle" class="size-5 shrink-0" />
-        <.icon :if={@kind == :error} name="hero-exclamation-circle" class="size-5 shrink-0" />
-        <div>
-          <p :if={@title} class="font-semibold">{@title}</p>
-          <p>{msg}</p>
+        <.icon
+          :if={@kind == :info}
+          name="hero-information-circle"
+          class="mt-0.5 size-4 shrink-0 text-working"
+        />
+        <.icon
+          :if={@kind == :error}
+          name="hero-exclamation-circle"
+          class="mt-0.5 size-4 shrink-0 text-failed"
+        />
+        <div class="min-w-0 flex-1">
+          <p :if={@title} class="font-semibold text-ink">{@title}</p>
+          <p class="text-ink-2">{msg}</p>
         </div>
-        <div class="flex-1" />
-        <button type="button" class="group self-start cursor-pointer" aria-label={gettext("close")}>
-          <.icon name="hero-x-mark" class="size-5 opacity-40 group-hover:opacity-70" />
+        <button
+          type="button"
+          class="shrink-0 rounded p-0.5 text-ink-3 transition-colors hover:bg-white/5 hover:text-ink"
+          aria-label={gettext("close")}
+        >
+          <.icon name="hero-x-mark" class="size-4" />
         </button>
       </div>
     </div>
@@ -182,6 +193,7 @@ defmodule ApiaryWeb.CoreComponents do
   attr :options, :list, doc: "the options to pass to Phoenix.HTML.Form.options_for_select/2"
   attr :multiple, :boolean, default: false, doc: "the multiple flag for select inputs"
   attr :class, :any, default: nil, doc: "the input class to use over defaults"
+  attr :wrapper_class, :any, default: "fieldset mb-2", doc: "wrapper element class"
   attr :error_class, :any, default: nil, doc: "the input error class to use over defaults"
 
   attr :rest, :global,
@@ -212,7 +224,7 @@ defmodule ApiaryWeb.CoreComponents do
       end)
 
     ~H"""
-    <div class="fieldset mb-2">
+    <div class={@wrapper_class}>
       <label for={@id}>
         <input
           type="hidden"
@@ -240,7 +252,7 @@ defmodule ApiaryWeb.CoreComponents do
 
   def input(%{type: "select"} = assigns) do
     ~H"""
-    <div class="fieldset mb-2">
+    <div class={@wrapper_class}>
       <label for={@id}>
         <span :if={@label} class="label mb-1">{@label}</span>
         <select
@@ -261,8 +273,8 @@ defmodule ApiaryWeb.CoreComponents do
 
   def input(%{type: "textarea"} = assigns) do
     ~H"""
-    <div class="fieldset mb-2">
-      <label for={@id}>
+    <div class={@wrapper_class}>
+      <label for={@id} class="block">
         <span :if={@label} class="label mb-1">{@label}</span>
         <textarea
           id={@id}
@@ -282,8 +294,8 @@ defmodule ApiaryWeb.CoreComponents do
   # All other inputs text, datetime-local, url, password, etc. are handled here...
   def input(assigns) do
     ~H"""
-    <div class="fieldset mb-2">
-      <label for={@id}>
+    <div class={@wrapper_class}>
+      <label for={@id} class="block">
         <span :if={@label} class="label mb-1">{@label}</span>
         <input
           type={@type}
@@ -426,17 +438,7 @@ defmodule ApiaryWeb.CoreComponents do
   end
 
   @doc """
-  Renders a [Heroicon](https://heroicons.com).
-
-  Heroicons come in three styles – outline, solid, and mini.
-  By default, the outline style is used, but solid and mini may
-  be applied by using the `-solid` and `-mini` suffix.
-
-  You can customize the size and colors of the icons by setting
-  width, height, and background color classes.
-
-  Icons are extracted from the `deps/heroicons` directory and bundled within
-  your compiled app.css by the plugin in `assets/vendor/heroicons.js`.
+  Renders an inline SVG icon matching Heroicon names with zero Node/npm build dependency.
 
   ## Examples
 
@@ -446,9 +448,500 @@ defmodule ApiaryWeb.CoreComponents do
   attr :name, :string, required: true
   attr :class, :any, default: "size-4"
 
+  def icon(%{name: "hero-x-mark"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M5 5l10 10M15 5 5 15" stroke-linecap="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-arrow-path"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path
+        d="M4 10a6 6 0 0 1 10.3-4.2M16 4v3.5h-3.5M16 10a6 6 0 0 1-10.3 4.2M4 16v-3.5h3.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-information-circle"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="7.5" />
+      <path d="M10 9v4.5M10 6.5h.01" stroke-linecap="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-exclamation-circle"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="7.5" />
+      <path d="M10 6v4.5M10 13.5h.01" stroke-linecap="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-exclamation-triangle"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M10 3.2 17.2 16H2.8L10 3.2Z" stroke-linejoin="round" />
+      <path d="M10 8v3.5M10 14h.01" stroke-linecap="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-arrow-left"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M12.5 5 7.5 10l5 5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-arrow-right"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M7.5 5 12.5 10l-5 5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-arrow-up"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.7"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M10 15.5V4.5M5.5 9 10 4.5 14.5 9" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-chevron-up"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M5.5 12 10 7.5 14.5 12" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-chevron-down"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M5.5 8 10 12.5 14.5 8" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-chevron-right"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M8 5.5 12.5 10 8 14.5" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-check"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.8"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M4.5 10.5 8.2 14.2 15.5 6" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-check-circle"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="7.5" />
+      <path d="M6.8 10.2 9 12.4 13.4 7.8" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-shield-check"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path
+        d="M10 2.8 16 5.2v4.6c0 3.7-2.5 6.4-6 7.6-3.5-1.2-6-3.9-6-7.6V5.2l6-2.4Z"
+        stroke-linejoin="round"
+      />
+      <path d="M7.5 10.2 9.2 12l3.4-3.6" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-magnifying-glass"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="8.8" cy="8.8" r="5" />
+      <path d="m12.8 12.8 3.7 3.7" stroke-linecap="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-sparkles"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path
+        d="m10 2.5 1.3 3.7L15 7.5l-3.7 1.3L10 12.5 8.7 8.8 5 7.5l3.7-1.3L10 2.5Z"
+        stroke-linejoin="round"
+      />
+      <path d="m15 12.5.6 1.7 1.7.6-1.7.6-.6 1.7-.6-1.7-1.7-.6 1.7-.6.6-1.7Z" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-bolt"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M11 2.5 4.8 11H10l-1 6.5L15.2 9H10l1-6.5Z" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-document-text"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path
+        d="M6 2.8h5.5L15 6.3V16a1.2 1.2 0 0 1-1.2 1.2H6A1.2 1.2 0 0 1 4.8 16V4A1.2 1.2 0 0 1 6 2.8Z"
+        stroke-linejoin="round"
+      />
+      <path d="M11.5 2.8v3.5H15M7.5 9.5h5M7.5 12.5h4" stroke-linecap="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-arrows-pointing-out"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path
+        d="M7.5 3.5h-4v4M12.5 3.5h4v4M7.5 16.5h-4v-4M12.5 16.5h4v-4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-arrow-down-tray"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path
+        d="M10 3.2v9m0 0-3.2-3.2M10 12.2l3.2-3.2M3.8 15.5h12.4"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-pause"} = assigns) do
+    ~H"""
+    <svg viewBox="0 0 20 20" fill="currentColor" class={@class} aria-hidden="true">
+      <rect x="5.5" y="4" width="3" height="12" rx="1" />
+      <rect x="11.5" y="4" width="3" height="12" rx="1" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-play"} = assigns) do
+    ~H"""
+    <svg viewBox="0 0 20 20" fill="currentColor" class={@class} aria-hidden="true">
+      <path d="M6.2 4.3a.8.8 0 0 1 1.2-.7l8.5 5a.8.8 0 0 1 0 1.4l-8.5 5a.8.8 0 0 1-1.2-.7V4.3Z" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-stop"} = assigns) do
+    ~H"""
+    <svg viewBox="0 0 20 20" fill="currentColor" class={@class} aria-hidden="true">
+      <rect x="5" y="5" width="10" height="10" rx="1.8" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-chat-bubble-left-right"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path
+        d="M4 5.5A1.5 1.5 0 0 1 5.5 4h7A1.5 1.5 0 0 1 14 5.5v4A1.5 1.5 0 0 1 12.5 11H8l-3 2.5V11H5.5A1.5 1.5 0 0 1 4 9.5v-4Z"
+        stroke-linejoin="round"
+      />
+      <path
+        d="M14 8h1a1.5 1.5 0 0 1 1.5 1.5v4A1.5 1.5 0 0 1 15 15h-.5v2l-2.5-2H9.5"
+        stroke-linecap="round"
+        stroke-linejoin="round"
+      />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-cpu-chip"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      class={@class}
+      aria-hidden="true"
+    >
+      <rect x="5.5" y="5.5" width="9" height="9" rx="1.5" />
+      <rect x="8.2" y="8.2" width="3.6" height="3.6" rx="0.5" />
+      <path
+        d="M8 3v2.5M12 3v2.5M8 14.5V17M12 14.5V17M3 8h2.5M3 12h2.5M14.5 8H17M14.5 12H17"
+        stroke-linecap="round"
+      />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-clock"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="7.5" />
+      <path d="M10 6v4.2l2.8 1.8" stroke-linecap="round" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-signal"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.5"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="1.5" fill="currentColor" stroke="none" />
+      <path
+        d="M6.8 6.8a4.5 4.5 0 0 0 0 6.4M13.2 6.8a4.5 4.5 0 0 1 0 6.4M4.3 4.3a8 8 0 0 0 0 11.4M15.7 4.3a8 8 0 0 1 0 11.4"
+        stroke-linecap="round"
+      />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-computer-desktop-micro"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      class={@class}
+      aria-hidden="true"
+    >
+      <rect x="2" y="2.5" width="12" height="8.5" rx="1.2" />
+      <path d="M5.5 13.5h5M8 11v2.5" stroke-linecap="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-sun-micro"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="8" cy="8" r="2.6" />
+      <path
+        d="M8 2v1.3M8 12.7V14M2 8h1.3M12.7 8H14M3.8 3.8l.9.9M11.3 11.3l.9.9M12.2 3.8l-.9.9M4.7 11.3l-.9.9"
+        stroke-linecap="round"
+      />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-moon-micro"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 16 16"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.4"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M12.8 9.8A5.2 5.2 0 0 1 6.2 3.2a5.2 5.2 0 1 0 6.6 6.6Z" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
   def icon(%{name: "hero-" <> _} = assigns) do
     ~H"""
-    <span class={[@name, @class]} />
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <circle cx="10" cy="10" r="6" />
+    </svg>
     """
   end
 

@@ -105,6 +105,15 @@ defmodule Apiary.LLM.Scripted do
     })
   end
 
+  defp response_text(%{purpose: :steer}) do
+    Jason.encode!(%{
+      "action" => "continue",
+      "advance_tasks" => [],
+      "to" => [],
+      "say" => ""
+    })
+  end
+
   defp response_text(%{purpose: :summary}) do
     Jason.encode!(%{
       "say" =>
@@ -222,7 +231,8 @@ defmodule Apiary.LLM.Scripted do
       "kind" => "verify",
       "task" => "verify",
       "status" => "done",
-      "verdict" => "pass"
+      "verdict" => "pass",
+      "verdicts" => %{"research" => "pass", "draft" => "pass", "risk" => "pass"}
     }
   end
 

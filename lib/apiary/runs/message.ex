@@ -58,7 +58,7 @@ defmodule Apiary.Runs.Message do
       :run_id
     ])
     |> validate_required([:seq, :sender_key, :kind, :body, :run_id])
-    |> validate_length(:body, max: 12_000)
+    |> validate_length(:body, max: 64_000)
     |> unique_constraint([:run_id, :seq])
   end
 end

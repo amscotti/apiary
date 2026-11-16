@@ -37,12 +37,18 @@ defmodule Apiary.Search do
   def to_prompt(results) do
     body =
       results
+      |> Enum.uniq_by(& &1.url)
       |> Enum.with_index(1)
       |> Enum.map_join("\n\n", fn {r, i} ->
+        meta =
+          [r.site, r.date]
+          |> Enum.reject(&is_nil/1)
+          |> Enum.reject(&(&1 == ""))
+          |> Enum.join(" · ")
+
         """
-        [#{i}] #{r.title} — #{r.site || URI.parse(r.url).host}
-        #{r.url}
-        #{r.summary || r.snippet}
+        [S#{i}] #{r.title} — #{meta} — #{r.url}
+        #{String.slice(r.summary || r.snippet || "", 0, 1_500)}
         """
       end)
 

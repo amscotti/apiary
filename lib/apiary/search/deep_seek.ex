@@ -8,12 +8,13 @@ defmodule Apiary.Search.DeepSeek do
     config = Application.get_env(:apiary, :search, [])
     base_url = Keyword.get(config, :base_url, "https://api.deepseek.com")
     api_key = Keyword.get(config, :api_key)
-    count = Keyword.get(opts, :count, 5)
+    count = Keyword.get(opts, :count, 8)
+    need_content = Keyword.get(opts, :need_content, true)
 
     if is_nil(api_key) or api_key == "" do
       {:error, :missing_api_key}
     else
-      body = %{query: query, count: count, need_content: false}
+      body = %{query: query, count: count, need_content: need_content}
 
       case Req.post(base_url <> "/v1/tools/search",
              json: body,
@@ -22,7 +23,7 @@ defmodule Apiary.Search.DeepSeek do
              retry: false
            ) do
         {:ok, %Req.Response{status: 200, body: %{"results" => results}}} ->
-          {:ok, Enum.map(results, &normalize/1)}
+          {:ok, results |> Enum.map(&normalize/1) |> Enum.uniq_by(& &1.url)}
 
         {:ok, %Req.Response{status: status, body: body}} ->
           {:error, {:http, status, redact(body)}}

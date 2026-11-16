@@ -9,30 +9,65 @@ defmodule Apiary.Swarm.Turn do
   def parse(text) when is_binary(text) do
     case decode(text) do
       {:ok, map} ->
+        searches =
+          (clean_queries(map["search"]) ++ clean_queries(dsml_searches(text)))
+          |> Enum.uniq()
+
+        say_text = say(map, text)
+
         %{
-          say: say(map, text),
+          say: say_text,
           to: normalize_to(map["to"] || map["recipients"]),
           kind: kind(map["kind"]),
           task: normalize_key(map["task"] || map["task_key"]),
-          status: status(map["status"]),
-          search: clean_query(map["search"]),
+          status: infer_status(map["status"], say_text, searches),
+          search: List.first(searches),
+          searches: searches,
           verdicts: verdicts(map["verdicts"]),
           verdict: verdict(map["verdict"]),
           parsed: true
         }
 
       :error ->
-        %{
-          say: String.slice(String.trim(text), 0, 8_000),
-          to: [],
-          kind: :proposal,
-          task: nil,
-          status: nil,
-          search: nil,
-          verdicts: %{},
-          verdict: nil,
-          parsed: false
-        }
+        recovered = recover_map(text)
+
+        searches =
+          if recovered do
+            (clean_queries(recovered["search"]) ++ clean_queries(dsml_searches(text)))
+            |> Enum.uniq()
+          else
+            clean_queries(dsml_searches(text))
+          end
+
+        if recovered && (recovered["say"] != nil || recovered["search"] != nil) do
+          say_text = say(recovered, text)
+
+          %{
+            say: say_text,
+            to: normalize_to(recovered["to"]),
+            kind: kind(recovered["kind"]),
+            task: normalize_key(recovered["task"]),
+            status: infer_status(recovered["status"], say_text, searches),
+            search: List.first(searches),
+            searches: searches,
+            verdicts: verdicts(recovered["verdicts"]),
+            verdict: verdict(recovered["verdict"]),
+            parsed: true
+          }
+        else
+          %{
+            say: text |> strip_tool_markup() |> String.slice(0, 32_000),
+            to: [],
+            kind: :proposal,
+            task: nil,
+            status: nil,
+            search: List.first(searches),
+            searches: searches,
+            verdicts: %{},
+            verdict: nil,
+            parsed: false
+          }
+        end
     end
   end
 
@@ -66,11 +101,34 @@ defmodule Apiary.Swarm.Turn do
   end
 
   defp say(map, fallback) do
-    case map["say"] do
-      s when is_binary(s) and s != "" -> String.slice(s, 0, 8_000)
-      _ -> String.slice(String.trim(fallback), 0, 8_000)
-    end
+    raw =
+      case map["say"] do
+        s when is_binary(s) -> s
+        _ -> String.trim(fallback)
+      end
+
+    raw
+    |> strip_tool_markup()
+    |> String.slice(0, 32_000)
   end
+
+  defp strip_tool_markup(text) when is_binary(text) do
+    text
+    |> then(
+      &Regex.replace(
+        ~r/<[｜|]*DSML[｜|]*\s*calls[^>]*>.*?<\/[｜|]*DSML[｜|]*\s*calls>/is,
+        &1,
+        ""
+      )
+    )
+    |> then(&Regex.replace(~r/<[^>]*invoke[^>]*>.*?<\/[^>]*invoke>/is, &1, ""))
+    |> then(&Regex.replace(~r/<search[^>]*>.*?<\/search>/is, &1, ""))
+    |> then(&Regex.replace(~r/<search_results[^>]*>.*?<\/search_results>/is, &1, ""))
+    |> then(&Regex.replace(~r/<\/?[｜|]+DSML[｜|]+[^>]*>/iu, &1, ""))
+    |> String.trim()
+  end
+
+  defp strip_tool_markup(other), do: to_string(other)
 
   @doc """
   Best-effort preview of the `say` field while a JSON turn is still streaming.
@@ -140,14 +198,253 @@ defmodule Apiary.Swarm.Turn do
   defp status(value) when value in @statuses, do: String.to_atom(value)
   defp status(_), do: nil
 
-  defp clean_query(nil), do: nil
+  defp clean_queries(nil), do: []
+
+  defp clean_queries(value) when is_binary(value) do
+    case clean_query(value) do
+      nil -> []
+      q -> [q]
+    end
+  end
+
+  defp clean_queries(list) when is_list(list) do
+    list
+    |> Enum.flat_map(fn item ->
+      case clean_query(item) do
+        nil -> []
+        q -> [q]
+      end
+    end)
+    |> Enum.uniq()
+  end
+
+  defp clean_queries(_), do: []
 
   defp clean_query(query) when is_binary(query) do
-    q = String.trim(query)
-    if q == "" or String.length(q) > 128, do: nil, else: q
+    q =
+      query
+      |> String.trim()
+      |> String.replace(~r/^[Qq]uery:\s*/, "")
+      |> String.trim()
+      |> String.slice(0, 128)
+
+    down = String.downcase(q)
+
+    cond do
+      q == "" ->
+        nil
+
+      down in ["none", "null", "nil", "n/a", "na", "false", "no", "no search", "nothing"] ->
+        nil
+
+      String.starts_with?(down, [
+        "none ",
+        "none—",
+        "none-",
+        "none:",
+        "n/a ",
+        "no query",
+        "no search"
+      ]) ->
+        nil
+
+      String.contains?(down, [
+        "already on-board",
+        "already retrieved",
+        "already bound",
+        "every numeral",
+        "every figure"
+      ]) ->
+        nil
+
+      true ->
+        q
+    end
   end
 
   defp clean_query(_), do: nil
+
+  defp dsml_searches(text) when is_binary(text) do
+    patterns = [
+      ~r/<[^>]*invoke[^>]*name=["'](?:web_)?search["'][^>]*>(.*?)<\/[^>]*invoke>/is,
+      ~r/<search[^>]*>(.*?)<\/search>/is
+    ]
+
+    patterns
+    |> Enum.flat_map(fn pattern -> Regex.scan(pattern, text) end)
+    |> Enum.flat_map(fn [_, body] -> extract_dsml_body(body) end)
+    |> Enum.uniq()
+  end
+
+  defp extract_dsml_body(body) when is_binary(body) do
+    body = String.trim(body)
+
+    chunks =
+      case Regex.scan(~r/<[^>]*parameter[^>]*>(.*?)<\/[^>]*parameter>/is, body) do
+        [] -> [body]
+        matches -> Enum.map(matches, fn [_, inner] -> inner end)
+      end
+
+    Enum.flat_map(chunks, &extract_queries_from_chunk/1)
+  end
+
+  defp extract_queries_from_chunk(chunk) do
+    chunk = String.trim(chunk)
+
+    case Jason.decode(chunk) do
+      {:ok, list} when is_list(list) ->
+        Enum.flat_map(list, &extract_query_item/1)
+
+      {:ok, map} when is_map(map) ->
+        (map["queries"] || map["search"] || map["query"] || map["q"])
+        |> List.wrap()
+        |> Enum.flat_map(&extract_query_item/1)
+
+      _ ->
+        case Regex.scan(~r/"query"\s*:\s*"((?:[^"\\]|\\.)*)"/s, chunk) do
+          [_ | _] = matches ->
+            Enum.map(matches, fn [_, q] -> unescape(q) end)
+
+          [] ->
+            chunk
+            |> then(&Regex.replace(~r/<[^>]+>/, &1, "\n"))
+            |> String.split("\n")
+            |> Enum.map(&String.trim/1)
+            |> Enum.reject(fn line ->
+              line == "" or String.starts_with?(line, "{") or String.starts_with?(line, "[")
+            end)
+        end
+    end
+  end
+
+  defp extract_query_item(item) when is_binary(item), do: [item]
+
+  defp extract_query_item(item) when is_map(item) do
+    case item["query"] || item["q"] || item["search"] do
+      val when is_binary(val) -> [val]
+      list when is_list(list) -> Enum.filter(list, &is_binary/1)
+      _ -> []
+    end
+  end
+
+  defp extract_query_item(_), do: []
+
+  defp recover_map(text) do
+    map = %{}
+
+    map =
+      case extract_field(text, "say") do
+        nil -> map
+        value -> Map.put(map, "say", value)
+      end
+
+    map =
+      case extract_search_field(text) do
+        nil -> map
+        value -> Map.put(map, "search", value)
+      end
+
+    map =
+      case extract_field(text, "status") do
+        nil -> map
+        value -> Map.put(map, "status", value)
+      end
+
+    map =
+      case extract_field(text, "kind") do
+        nil -> map
+        value -> Map.put(map, "kind", value)
+      end
+
+    map =
+      case extract_field(text, "task") do
+        nil -> map
+        value -> Map.put(map, "task", value)
+      end
+
+    if map_size(map) == 0, do: nil, else: map
+  end
+
+  defp extract_search_field(text) do
+    case extract_field(text, "search") do
+      nil ->
+        case Regex.run(~r/"search"\s*:\s*(\[[^\]]*\])/s, text) do
+          [_, raw_array] ->
+            case Jason.decode(raw_array) do
+              {:ok, list} when is_list(list) -> list
+              _ -> nil
+            end
+
+          _ ->
+            nil
+        end
+
+      val ->
+        val
+    end
+  end
+
+  defp extract_field(text, field) do
+    pattern = ~r/"#{field}"\s*:\s*"((?:[^"\\]|\\.)*)"/s
+
+    case Regex.run(pattern, text) do
+      [_, raw] ->
+        unescape(raw)
+
+      _ ->
+        if field == "say" do
+          extract_truncated_say(text)
+        else
+          nil
+        end
+    end
+  end
+
+  defp extract_truncated_say(text) do
+    case Regex.run(~r/"say"\s*:\s*"(.*)$/s, text) do
+      [_, raw] ->
+        raw
+        |> String.replace(~r/"\s*,?\s*"(to|kind|task|status|search|verdicts)".*$/s, "")
+        |> String.trim_trailing("}")
+        |> String.trim_trailing("\"")
+        |> unescape_preview()
+        |> String.trim()
+        |> case do
+          "" -> nil
+          s -> String.slice(s, 0, 32_000)
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp infer_status(raw_status, say_text, searches) do
+    case status(raw_status) do
+      nil ->
+        head = say_text |> to_string() |> String.slice(0, 600)
+
+        if searches == [] and
+             Regex.match?(
+               ~r/(\*\*status\s*:\s*done\*\*|\bstatus\s*:\s*done\b|\bstatus\s*=\s*done\b)/i,
+               head
+             ) do
+          :done
+        else
+          nil
+        end
+
+      parsed ->
+        parsed
+    end
+  end
+
+  defp unescape(raw) do
+    case Jason.decode("\"#{raw}\"") do
+      {:ok, value} -> value
+      _ -> raw |> String.replace("\\n", "\n") |> String.replace("\\\"", "\"")
+    end
+  end
 
   defp verdicts(nil), do: %{}
 

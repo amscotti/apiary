@@ -25,11 +25,121 @@ import {LiveSocket} from "phoenix_live_view"
 import {hooks as colocatedHooks} from "phoenix-colocated/apiary"
 import topbar from "../vendor/topbar"
 
+const AutoGrow = {
+  mounted() {
+    this.resize = () => {
+      this.el.style.height = "auto"
+      this.el.style.height = Math.min(this.el.scrollHeight, 200) + "px"
+    }
+    this.onKeyDown = (e) => {
+      if ((e.metaKey || e.ctrlKey) && e.key === "Enter") {
+        e.preventDefault()
+        if (this.el.form) this.el.form.requestSubmit()
+      }
+    }
+    this.el.addEventListener("input", this.resize)
+    this.el.addEventListener("keydown", this.onKeyDown)
+    this.resize()
+  },
+  updated() { this.resize() },
+  destroyed() {
+    this.el.removeEventListener("input", this.resize)
+    this.el.removeEventListener("keydown", this.onKeyDown)
+  }
+}
+
+const InspectorDialog = {
+  mounted() {
+    this.syncOpen()
+    this.onClose = () => {
+      if (this.el.dataset.open === "true") {
+        this.pushEvent("close_inspector", {})
+      }
+    }
+    this.el.addEventListener("close", this.onClose)
+
+    // Pointer fallback where HTMLDialogElement closedby="any" is unsupported
+    if (!("closedBy" in HTMLDialogElement.prototype)) {
+      this.downOutside = false
+      const outside = (e) => {
+        const rect = this.el.getBoundingClientRect()
+        return (
+          e.clientX < rect.left ||
+          e.clientX > rect.right ||
+          e.clientY < rect.top ||
+          e.clientY > rect.bottom
+        )
+      }
+      this.onPointerDown = (e) => {
+        this.downOutside = this.el.open && outside(e)
+      }
+      this.onPointerUp = (e) => {
+        if (this.downOutside && this.el.open && outside(e)) {
+          this.el.close()
+        }
+        this.downOutside = false
+      }
+      this.el.addEventListener("pointerdown", this.onPointerDown)
+      this.el.addEventListener("pointerup", this.onPointerUp)
+    }
+  },
+  updated() {
+    this.syncOpen()
+  },
+  destroyed() {
+    this.el.removeEventListener("close", this.onClose)
+    if (this.onPointerDown) this.el.removeEventListener("pointerdown", this.onPointerDown)
+    if (this.onPointerUp) this.el.removeEventListener("pointerup", this.onPointerUp)
+  },
+  syncOpen() {
+    const shouldOpen = this.el.dataset.open === "true"
+    if (shouldOpen && !this.el.open) {
+      this.el.showModal()
+    } else if (!shouldOpen && this.el.open) {
+      this.el.close()
+    }
+  }
+}
+
+const KeyNav = {
+  mounted() {
+    this.handler = (e) => {
+      const tag = (e.target.tagName || "").toLowerCase()
+      if (["input", "textarea", "select"].includes(tag)) {
+        if (e.key === "Escape") e.target.blur()
+        return
+      }
+      if (e.key === "/") {
+        const box = document.querySelector("#composer-input, #prompt-input")
+        if (box) {
+          e.preventDefault()
+          box.focus()
+        }
+      } else if (e.key === "j" || e.key === "k") {
+        const dialog = document.getElementById("inspector-dialog")
+        if (dialog && dialog.open) {
+          this.pushEvent("navigate_message", {direction: e.key === "j" ? "next" : "prev"})
+        } else {
+          this.pushEvent("navigate_message", {direction: "next"})
+        }
+      } else if (e.key === "m") {
+        this.pushEvent("toggle_motion", {})
+      } else if (e.key === "?") {
+        this.pushEvent("shortcuts", {})
+      }
+    }
+    window.addEventListener("keydown", this.handler)
+  },
+  destroyed() {
+    window.removeEventListener("keydown", this.handler)
+  }
+}
+
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks},
+  hooks: {...colocatedHooks, AutoGrow, InspectorDialog, KeyNav},
 })
 
 // Show progress bar on live navigation and form submits

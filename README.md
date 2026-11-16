@@ -14,8 +14,8 @@ default, and DeepSeek's Search API gives agents live web access.
 # 1. Toolchain (this VM already has it pinned in .mise.toml)
 mise install
 
-# 2. Key (never committed)
-source ~/.config/apiary/env    # DEEPSEEK_API_KEY=...
+# 2. Key (never committed; config/runtime.exs loads .env automatically)
+#    Add DEEPSEEK_API_KEY=... to .env, or export it in your shell
 
 # 3. App
 mix setup

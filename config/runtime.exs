@@ -1,5 +1,43 @@
 import Config
 
+# Load a local .env file when present. Real environment variables always win,
+# so exporting a key in the shell still overrides the file.
+env_file = Path.expand("../.env", __DIR__)
+
+if File.exists?(env_file) do
+  env_file
+  |> File.stream!()
+  |> Enum.each(fn line ->
+    line = String.trim(line)
+
+    cond do
+      line == "" or String.starts_with?(line, "#") ->
+        :ok
+
+      true ->
+        line = String.replace_prefix(line, "export ", "")
+
+        case String.split(line, "=", parts: 2) do
+          [key, value] ->
+            key = String.trim(key)
+
+            value =
+              value
+              |> String.trim()
+              |> String.trim("\"")
+              |> String.trim("'")
+
+            if key != "" and System.get_env(key) == nil do
+              System.put_env(key, value)
+            end
+
+          _ ->
+            :ok
+        end
+    end
+  end)
+end
+
 if System.get_env("PHX_SERVER") do
   config :apiary, ApiaryWeb.Endpoint, server: true
 end
@@ -70,12 +108,23 @@ if config_env() != :test do
     enabled: System.get_env("APIARY_SEARCH", "on") != "off"
 end
 
+parse_limit = fn value ->
+  case value do
+    nil -> :infinity
+    "" -> :infinity
+    "0" -> :infinity
+    "infinity" -> :infinity
+    "unlimited" -> :infinity
+    other -> String.to_integer(other)
+  end
+end
+
 config :apiary, :limits,
   max_agents: String.to_integer(System.get_env("APIARY_MAX_AGENTS") || "6"),
   max_concurrency: String.to_integer(System.get_env("APIARY_MAX_CONCURRENCY") || "6"),
-  max_tokens_per_run: String.to_integer(System.get_env("APIARY_MAX_TOKENS_RUN") || "600000"),
-  max_tokens_per_agent: String.to_integer(System.get_env("APIARY_MAX_TOKENS_AGENT") || "150000"),
-  max_messages: String.to_integer(System.get_env("APIARY_MAX_MESSAGES") || "400"),
-  max_turns_per_agent: String.to_integer(System.get_env("APIARY_MAX_TURNS_AGENT") || "12"),
+  max_tokens_per_run: parse_limit.(System.get_env("APIARY_MAX_TOKENS_RUN")),
+  max_tokens_per_agent: parse_limit.(System.get_env("APIARY_MAX_TOKENS_AGENT")),
+  max_messages: parse_limit.(System.get_env("APIARY_MAX_MESSAGES")),
+  max_turns_per_agent: parse_limit.(System.get_env("APIARY_MAX_TURNS_AGENT")),
   max_reply_depth: 12,
-  max_searches_per_agent: String.to_integer(System.get_env("APIARY_MAX_SEARCHES_AGENT") || "10")
+  max_searches_per_agent: parse_limit.(System.get_env("APIARY_MAX_SEARCHES_AGENT"))

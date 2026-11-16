@@ -58,10 +58,11 @@ defmodule Apiary.Swarm.Agent do
            ref: nil,
            pid: nil,
            phase: :idle,
-           draft: "",
-           pending: "",
-           flush_timer: nil,
            search_results: nil,
+           turn_searches: 0,
+           empty_retries: 0,
+           retries: 0,
+           reminder: nil,
            searched: false
          }}
     end
@@ -69,55 +70,43 @@ defmodule Apiary.Swarm.Agent do
 
   @impl true
   def handle_cast({:turn, task, mode}, state) do
-    cond do
-      state.active ->
-        {:noreply, state}
-
-      Budget.turns_exhausted?(state.agent) ->
-        notify_exhausted(state, :turns)
-        {:noreply, state}
-
-      Budget.agent_exhausted?(state.agent) ->
-        notify_exhausted(state, :tokens)
-        {:noreply, state}
-
-      true ->
-        {:noreply, start_turn(state, task, mode, nil)}
+    if state.active do
+      {:noreply, state}
+    else
+      {:noreply, start_turn(state, task, mode, nil, true)}
     end
   end
 
   def handle_cast(:cancel, state) do
-    if state.task, do: Task.shutdown(state.task, :brutal_kill)
-    {:noreply, %{state | active: false, ref: nil, pid: nil, task: nil, phase: :idle}}
+    if state.pid, do: Process.exit(state.pid, :kill)
+    if state.ref, do: Process.demonitor(state.ref, [:flush])
+    {:noreply, %{state | active: false, ref: nil, pid: nil, phase: :idle}}
   end
 
   @impl true
-  def handle_info({:delta, text}, state) do
-    state = %{state | pending: state.pending <> text}
-
-    state =
-      if state.flush_timer do
-        state
-      else
-        %{state | flush_timer: Process.send_after(self(), :flush_draft, 90)}
-      end
-
-    {:noreply, state}
-  end
-
-  def handle_info(:flush_draft, state) do
-    preview = Apiary.Swarm.Turn.preview_text(state.draft <> state.pending)
-
-    if preview != "" do
-      broadcast(state, {:draft, state.agent.key, preview})
-    end
-
-    {:noreply, %{state | draft: state.draft <> state.pending, pending: "", flush_timer: nil}}
-  end
-
   def handle_info({:turn_deadline, ref}, %{ref: ref, active: true} = state) do
     if state.pid, do: Process.exit(state.pid, :kill)
-    {:noreply, fail_turn(state, :timeout)}
+    Process.demonitor(ref, [:flush])
+
+    if state.retries < 3 do
+      next = %{
+        state
+        | retries: state.retries + 1,
+          active: false,
+          ref: nil,
+          pid: nil,
+          phase: :idle
+      }
+
+      Process.send_after(self(), :retry_turn, 1_000 * next.retries)
+      {:noreply, next}
+    else
+      {:noreply, fail_turn(state, :timeout)}
+    end
+  end
+
+  def handle_info(:retry_turn, %{active: false} = state) do
+    {:noreply, start_turn(state, state.task, state.mode, state.search_results)}
   end
 
   def handle_info({ref, result}, %{ref: ref} = state) do
@@ -140,16 +129,40 @@ defmodule Apiary.Swarm.Agent do
 
   # -- turn lifecycle ---------------------------------------------------------
 
-  defp start_turn(state, task, mode, search_results) do
+  defp start_turn(state, task, mode, search_results, reset \\ false) do
+    state =
+      if reset do
+        %{state | turn_searches: 0, empty_retries: 0, retries: 0, reminder: nil}
+      else
+        state
+      end
+
     agent = refresh_agent(state.agent)
     run = Runs.get_run!(state.run.id)
-    board = Runs.list_messages(run.id, 24)
+
+    pinned_seqs =
+      run.id
+      |> Runs.list_tasks()
+      |> Enum.map(& &1.result_seq)
+      |> Enum.reject(&is_nil/1)
+      |> Enum.uniq()
+
+    pinned = Runs.get_messages_by_seqs(run.id, pinned_seqs)
+    recent = Runs.list_messages(run.id, 20)
+    board = (pinned ++ recent) |> Enum.uniq_by(& &1.seq) |> Enum.sort_by(& &1.seq)
 
     messages =
       if agent.role == :verifier do
         Prompts.verifier_messages(agent, task || verify_stub(), run, board)
       else
         Prompts.turn_messages(agent, task || wake_stub(), run, board, search_results)
+      end
+
+    messages =
+      if state.reminder do
+        messages ++ [%{role: "system", content: state.reminder}]
+      else
+        messages
       end
 
     request = %{
@@ -160,29 +173,33 @@ defmodule Apiary.Swarm.Agent do
       task: task,
       turn: agent.turns_used + 1,
       temperature: 0.5,
-      max_tokens: 2600
+      max_tokens: 16_384
     }
-
-    self_pid = self()
 
     task_ref =
       Task.Supervisor.async_nolink(Apiary.TaskSupervisor, fn ->
-        Apiary.LLM.client_for(state.run).stream(request, fn delta ->
-          send(self_pid, {:delta, delta})
-        end)
+        Apiary.LLM.client_for(state.run).stream(request, fn _delta -> :ok end)
       end)
 
     Process.send_after(self(), {:turn_deadline, task_ref.ref}, 300_000)
 
-    update_status(state, :thinking, "Reading the board")
+    activity =
+      cond do
+        agent.role == :verifier -> "Auditing deliverables"
+        search_results != nil -> "Synthesizing retrieved sources"
+        true -> "Analyzing brief & context"
+      end
+
+    update_status(state, :thinking, activity)
 
     broadcast(
       state,
       {:agent_status, agent.key,
        %{
          status: :thinking,
-         activity: "Reading the board",
+         activity: activity,
          turns_used: agent.turns_used,
+         searches_used: agent.searches_used,
          tokens_in: agent.tokens_in,
          tokens_out: agent.tokens_out
        }}
@@ -196,10 +213,7 @@ defmodule Apiary.Swarm.Agent do
         mode: mode,
         ref: task_ref.ref,
         pid: task_ref.pid,
-        phase: :streaming,
-        draft: "",
-        pending: "",
-        flush_timer: nil,
+        phase: :working,
         search_results: search_results,
         searched: state.searched or search_results != nil
     }
@@ -207,11 +221,27 @@ defmodule Apiary.Swarm.Agent do
 
   defp handle_completion(state, %{text: text} = completion) do
     turn = Turn.parse(text)
-    query = turn.search || auto_search_query(state)
+
+    queries =
+      case turn.searches do
+        [] ->
+          case auto_search_query(state, turn) do
+            nil -> []
+            query -> [query]
+          end
+
+        list ->
+          list
+      end
+
+    say_text = to_string(turn.say)
+    has_deliverable? = turn.status == :done and String.length(String.trim(say_text)) >= 600
 
     cond do
-      query && !state.searched && !Budget.searches_exhausted?(state.agent) ->
-        start_search(state, %{turn | search: query})
+      queries != [] and not has_deliverable? and
+        not Budget.turn_searches_exhausted?(state.turn_searches) and
+          not Budget.searches_exhausted?(state.agent) ->
+        start_search(state, %{turn | searches: queries}, completion)
 
       state.agent.role == :verifier ->
         finish_verifier(state, turn, completion)
@@ -221,70 +251,124 @@ defmodule Apiary.Swarm.Agent do
     end
   end
 
-  # A research agent that forgets to search still gets one evidence pass; this is
-  # a product guarantee, not a prompt hope.
-  defp auto_search_query(state) do
+  defp auto_search_query(state, turn) do
     chip = get_in(state.agent.meta || %{}, ["role_chip"])
 
-    if chip in ["RESEARCH", "ANALYST", "ANALYSIS"] and state.task do
-      String.slice("#{state.task.title} #{state.run.prompt}", 0, 120)
+    if chip in ["RESEARCH", "ANALYST", "ANALYSIS"] and state.task != nil and
+         state.agent.searches_used == 0 and turn.status == :done and turn.search == nil and
+         state.mode == :task do
+      title = state.task |> to_string() |> String.slice(0, 120)
+      String.slice("#{title} #{state.run.prompt}", 0, 120)
     end
   end
 
-  defp start_search(state, turn) do
-    update_status(state, :working, "Searching: " <> turn.search)
+  defp start_search(state, turn, completion) do
+    agent = record_usage(state.agent, completion)
+    state = %{state | agent: agent}
+
+    remaining = Budget.max_searches_per_turn() - state.turn_searches
+    queries = Enum.take(turn.searches, max(remaining, 0))
+
+    activity =
+      "Searching #{length(queries)} web source#{if length(queries) == 1, do: "", else: "s"}"
+
+    update_status(state, :working, activity)
 
     broadcast(
       state,
       {:agent_status, state.agent.key,
        %{
          status: :working,
-         activity: "Searching: " <> turn.search,
+         activity: activity,
          turns_used: state.agent.turns_used,
+         searches_used: state.agent.searches_used,
          tokens_in: state.agent.tokens_in,
          tokens_out: state.agent.tokens_out
        }}
     )
 
-    case Search.search(turn.search, count: 5) do
-      {:ok, results} ->
-        body =
-          Enum.map_join(results, "\n", fn r ->
-            "- [#{r.title}](#{r.url}) — #{r.snippet}"
-          end)
+    outcomes =
+      Task.async_stream(queries, fn query -> Search.search(query, count: 8) end,
+        max_concurrency: 3,
+        timeout: 30_000,
+        on_timeout: :kill_task
+      )
+      |> Enum.to_list()
 
-        Board.append(state.public_id, state.agent.key, %{
-          kind: :search,
-          task_key: state.task && state.task.key,
-          body: body,
-          taint: :untrusted,
-          meta: %{"query" => turn.search, "results" => results}
-        })
+    successes =
+      outcomes
+      |> Enum.zip(queries)
+      |> Enum.flat_map(fn
+        {{:ok, {:ok, results}}, query} -> [{query, results}]
+        _ -> []
+      end)
 
-        agent =
-          state.agent
-          |> Ecto.Changeset.change(%{searches_used: state.agent.searches_used + 1})
-          |> Apiary.Repo.update!()
+    if successes == [] do
+      reason = outcomes |> Enum.map(&inspect/1) |> Enum.join("; ")
+      Logger.warning("search failed: #{reason}")
 
-        # A second call, now with the untrusted excerpts in context.
-        start_turn(
-          %{state | agent: agent, active: false, task: state.task},
-          state.task,
-          state.mode,
-          results
-        )
+      Board.append(state.public_id, state.agent.key, %{
+        kind: :status,
+        task_key: state.task && state.task.key,
+        body: "Search failed (#{reason}); answering from what I already have.",
+        taint: :trusted
+      })
 
-      {:error, reason} ->
-        Logger.warning("search failed: #{inspect(reason)}")
+      start_turn(
+        %{
+          state
+          | active: false,
+            turn_searches: Budget.max_searches_per_turn(),
+            searched: true
+        },
+        state.task,
+        state.mode,
+        state.search_results
+      )
+    else
+      body =
+        Enum.map_join(successes, "\n", fn {query, results} ->
+          lines =
+            Enum.map_join(results, "\n", fn r -> "- [#{r.title}](#{r.url}) — #{r.snippet}" end)
 
-        Board.append(state.public_id, state.agent.key, %{
-          kind: :status,
-          task_key: state.task && state.task.key,
-          body: "Search failed (#{inspect(reason)}); answering from what I already have.",
-          taint: :trusted
-        })
+          "Query: #{query}\n#{lines}"
+        end)
 
-        start_turn(%{state | active: false, searched: true}, state.task, state.mode, nil)
+      Board.append(state.public_id, state.agent.key, %{
+        kind: :search,
+        task_key: state.task && state.task.key,
+        body: body,
+        taint: :untrusted,
+        meta: %{
+          "queries" => Enum.map(successes, &elem(&1, 0)),
+          "results" => Enum.flat_map(successes, &elem(&1, 1))
+        }
+      })
+
+      used = length(successes)
+
+      agent =
+        state.agent
+        |> Ecto.Changeset.change(%{searches_used: state.agent.searches_used + used})
+        |> Apiary.Repo.update!()
+
+      accumulated =
+        ((state.search_results || []) ++ Enum.flat_map(successes, &elem(&1, 1)))
+        |> Enum.uniq_by(& &1.url)
+
+      start_turn(
+        %{
+          state
+          | agent: agent,
+            active: false,
+            task: state.task,
+            turn_searches: state.turn_searches + used,
+            searched: true
+        },
+        state.task,
+        state.mode,
+        accumulated
+      )
     end
   end
 
@@ -304,7 +388,8 @@ defmodule Apiary.Swarm.Agent do
         meta: %{
           "model" => state.agent.model,
           "parsed" => turn.parsed,
-          "searched" => state.searched,
+          "searched" => state.turn_searches > 0 or state.agent.searches_used > 0,
+          "searches_this_turn" => state.turn_searches,
           "reasoning_chars" => String.length(completion.reasoning || "")
         }
       }
@@ -323,11 +408,29 @@ defmodule Apiary.Swarm.Agent do
             })
             |> Apiary.Repo.update!()
 
-          notify(state.conductor, {:turn_done, state.agent.key, payload, turn, state.mode})
+          task_key = (state.task && state.task.key) || turn.task
+
+          notify(
+            state.conductor,
+            {:turn_done, state.agent.key, task_key, payload, turn, state.mode}
+          )
 
           broadcast(state, {:agent_status, agent.key, agent_snapshot(agent)})
 
-          %{state | agent: agent, active: false, ref: nil, pid: nil, task: nil, phase: :idle}
+          %{
+            state
+            | agent: agent,
+              active: false,
+              ref: nil,
+              pid: nil,
+              task: nil,
+              phase: :idle,
+              search_results: nil,
+              turn_searches: 0,
+              empty_retries: 0,
+              retries: 0,
+              reminder: nil
+          }
 
         {:error, reason} ->
           fail_turn(state, {:board_rejected, reason})
@@ -337,25 +440,63 @@ defmodule Apiary.Swarm.Agent do
 
   # An empty turn is a retry, not a post. The board stays free of "no post" noise.
   defp finish_empty(state, turn, completion) do
-    agent = record_usage(state.agent, completion)
-
-    agent =
-      agent
-      |> Ecto.Changeset.change(%{
-        status: :waiting,
-        current_activity: "Turn produced no post",
-        turns_used: agent.turns_used + 1
-      })
-      |> Apiary.Repo.update!()
-
-    notify(
-      state.conductor,
-      {:turn_done, state.agent.key, nil, %{turn | status: :in_progress}, state.mode}
+    Logger.warning(
+      "agent #{state.agent.key} produced no post (finish=#{inspect(completion.finish_reason)}); " <>
+        "retry #{state.empty_retries + 1}/3"
     )
 
-    broadcast(state, {:agent_status, agent.key, agent_snapshot(agent)})
+    agent = record_usage(state.agent, completion)
 
-    %{state | agent: agent, active: false, ref: nil, pid: nil, task: nil, phase: :idle}
+    if state.empty_retries < 2 do
+      hint =
+        "Your previous response had an empty 'say' field; please provide your findings in the JSON 'say' field."
+
+      start_turn(
+        %{
+          state
+          | agent: agent,
+            active: false,
+            empty_retries: state.empty_retries + 1,
+            reminder: hint
+        },
+        state.task,
+        state.mode,
+        state.search_results
+      )
+    else
+      agent =
+        agent
+        |> Ecto.Changeset.change(%{
+          status: :waiting,
+          current_activity: "Turn produced no post (#{completion.finish_reason || "empty"})",
+          turns_used: agent.turns_used + 1
+        })
+        |> Apiary.Repo.update!()
+
+      task_key = (state.task && state.task.key) || turn.task
+
+      notify(
+        state.conductor,
+        {:turn_done, state.agent.key, task_key, nil, %{turn | status: :in_progress}, state.mode}
+      )
+
+      broadcast(state, {:agent_status, agent.key, agent_snapshot(agent)})
+
+      %{
+        state
+        | agent: agent,
+          active: false,
+          ref: nil,
+          pid: nil,
+          task: nil,
+          phase: :idle,
+          search_results: nil,
+          turn_searches: 0,
+          empty_retries: 0,
+          retries: 0,
+          reminder: nil
+      }
+    end
   end
 
   defp finish_verifier(state, turn, completion) do
@@ -415,7 +556,8 @@ defmodule Apiary.Swarm.Agent do
       })
       |> Apiary.Repo.update!()
 
-    notify(state.conductor, {:turn_failed, state.agent.key, reason})
+    task_key = state.task && state.task.key
+    notify(state.conductor, {:turn_failed, state.agent.key, task_key, reason})
     broadcast(state, {:agent_status, agent.key, agent_snapshot(agent)})
 
     %{state | agent: agent, active: false, ref: nil, pid: nil, task: nil, phase: :idle}
@@ -440,15 +582,6 @@ defmodule Apiary.Swarm.Agent do
 
   defp notify(pid, message), do: send(pid, message)
 
-  defp notify_exhausted(state, reason) do
-    notify(state.conductor, {:agent_exhausted, state.agent.key, reason})
-
-    state.agent
-    |> Ecto.Changeset.change(%{status: :waiting, current_activity: "Budget exhausted"})
-    |> Apiary.Repo.update!()
-    |> then(&broadcast(state, {:agent_status, &1.key, agent_snapshot(&1)}))
-  end
-
   defp broadcast(state, event) do
     Phoenix.PubSub.broadcast(Apiary.PubSub, Board.topic(state.public_id), event)
   end
@@ -458,6 +591,7 @@ defmodule Apiary.Swarm.Agent do
       status: agent.status,
       activity: agent.current_activity,
       turns_used: agent.turns_used,
+      searches_used: agent.searches_used,
       tokens_in: agent.tokens_in,
       tokens_out: agent.tokens_out
     }

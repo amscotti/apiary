@@ -9,6 +9,16 @@ defmodule Apiary.Swarm.RunSupervisor do
 
   alias Apiary.Swarm.Names
 
+  def child_spec(opts) do
+    run = Keyword.fetch!(opts, :run)
+
+    %{
+      id: {__MODULE__, run.public_id},
+      start: {__MODULE__, :start_link, [opts]},
+      restart: :temporary
+    }
+  end
+
   def start_link(opts) do
     run = Keyword.fetch!(opts, :run)
     Supervisor.start_link(__MODULE__, run, name: Names.run_supervisor(run.public_id))

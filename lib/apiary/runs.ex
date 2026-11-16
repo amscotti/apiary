@@ -44,9 +44,21 @@ defmodule Apiary.Runs do
   end
 
   def stop_run(%Run{} = run) do
+    require Logger
+
+    Logger.warning("stopping run #{run.public_id}")
+
     case Registry.lookup(Apiary.RunRegistry, {:sup, run.public_id}) do
-      [{pid, _}] -> DynamicSupervisor.terminate_child(Apiary.RunSupervisor, pid)
-      [] -> :ok
+      [{pid, _}] ->
+        result = DynamicSupervisor.terminate_child(Apiary.RunSupervisor, pid)
+        Logger.warning("terminate_child #{inspect(pid)} -> #{inspect(result)}")
+        set_status(run, :stopped)
+        result
+
+      [] ->
+        Logger.warning("no supervisor found for #{run.public_id}, marking stopped")
+        set_status(run, :stopped)
+        :ok
     end
   end
 
@@ -81,6 +93,16 @@ defmodule Apiary.Runs do
         limit: ^limit
     )
     |> Enum.reverse()
+  end
+
+  def get_messages_by_seqs(_run_id, []), do: []
+
+  def get_messages_by_seqs(run_id, seqs) when is_list(seqs) do
+    Repo.all(
+      from m in Message,
+        where: m.run_id == ^run_id and m.seq in ^seqs,
+        order_by: [asc: m.seq]
+    )
   end
 
   def list_agents(run_id) do

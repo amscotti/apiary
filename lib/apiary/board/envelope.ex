@@ -25,7 +25,7 @@ defmodule Apiary.Board.Envelope do
   ]
 
   @kinds Apiary.Runs.Message.kinds()
-  @max_body 12_000
+  @max_body 64_000
 
   def kinds, do: @kinds
 
@@ -37,9 +37,11 @@ defmodule Apiary.Board.Envelope do
     with {:ok, kind} <- fetch_kind(attrs),
          {:ok, body} <- fetch_body(attrs),
          :ok <- reject_sender(attrs),
-         {:ok, recipients, unknown} <- recipients(attrs, body, roster),
+         {:ok, recipients, explicit_known, unknown} <- recipients(attrs, body, roster),
          :ok <- validate_capabilities(attrs) do
-      meta = attrs[:meta] || %{}
+      meta =
+        (attrs[:meta] || %{})
+        |> Map.put("explicit_to", explicit_known)
 
       meta =
         if unknown == [] do
@@ -111,8 +113,9 @@ defmodule Apiary.Board.Envelope do
     mentioned = Apiary.Board.Mentions.parse(body)
     keys = Enum.uniq(explicit ++ mentioned)
     known = Enum.filter(keys, &Map.has_key?(roster, &1))
+    explicit_known = Enum.filter(explicit, &Map.has_key?(roster, &1))
     unknown = Enum.reject(keys, &Map.has_key?(roster, &1))
-    {:ok, known, unknown}
+    {:ok, known, explicit_known, unknown}
   end
 
   defp normalize_keys(list) when is_list(list) do

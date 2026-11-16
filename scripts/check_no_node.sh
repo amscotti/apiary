@@ -4,7 +4,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-CLEAN_PATH="/usr/local/bin:/usr/bin:/bin:/opt/otp28/bin:/opt/elixir-1.20.5/bin"
+CLEAN_PATH="$(dirname "$(command -v mix)"):$(dirname "$(command -v erl)"):/usr/local/bin:/usr/bin:/bin"
 
 if PATH="$CLEAN_PATH" command -v node >/dev/null 2>&1; then
   echo "node is still on PATH; the no-build claim is not proven" >&2

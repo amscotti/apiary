@@ -29,55 +29,65 @@ defmodule Apiary.LLM.ReqClient do
           max_tokens: Map.get(request, :max_tokens, 2400)
         }
 
-        init = %{text: "", reasoning: "", usage: %{tokens_in: 0, tokens_out: 0}, finish: nil}
+        case do_stream(base_url, api_key, timeout, body, on_delta) do
+          {:error, {:http, 400, _}} when body.max_tokens > 8192 ->
+            do_stream(base_url, api_key, timeout, %{body | max_tokens: 8192}, on_delta)
 
-        try do
-          response =
-            Req.post!(base_url <> "/chat/completions",
-              json: body,
-              headers: [
-                {"authorization", "Bearer " <> api_key},
-                {"accept", "text/event-stream"}
-              ],
-              finch: [receive_timeout: timeout],
-              retry: false,
-              receive_timeout: timeout,
-              into: fn {:data, chunk}, {req, resp} ->
-                {events, sse} = SSE.push(Map.get(resp.private, :sse, SSE.new()), chunk)
-
-                {state, _} =
-                  Enum.reduce(events, {Map.get(resp.private, :acc, init), :ok}, fn event, acc ->
-                    absorb(event, acc, on_delta)
-                  end)
-
-                private =
-                  resp.private
-                  |> Map.put(:sse, sse)
-                  |> Map.put(:acc, state)
-
-                {:cont, {req, %{resp | private: private}}}
-              end
-            )
-
-          case response do
-            %Req.Response{status: 200, private: private} ->
-              acc = Map.get(private, :acc, init)
-
-              {:ok,
-               %{
-                 text: acc.text,
-                 reasoning: acc.reasoning,
-                 finish_reason: acc.finish,
-                 usage: acc.usage
-               }}
-
-            %Req.Response{status: status, body: body} ->
-              {:error, {:http, status, redact(body)}}
-          end
-        rescue
-          e in Req.TransportError -> {:error, {:transport, redact(Exception.message(e))}}
-          e -> {:error, {:exception, redact(Exception.message(e))}}
+          other ->
+            other
         end
+    end
+  end
+
+  defp do_stream(base_url, api_key, timeout, body, on_delta) do
+    init = %{text: "", reasoning: "", usage: %{tokens_in: 0, tokens_out: 0}, finish: nil}
+
+    try do
+      response =
+        Req.post!(base_url <> "/chat/completions",
+          json: body,
+          headers: [
+            {"authorization", "Bearer " <> api_key},
+            {"accept", "text/event-stream"}
+          ],
+          finch: [receive_timeout: timeout],
+          retry: false,
+          receive_timeout: timeout,
+          into: fn {:data, chunk}, {req, resp} ->
+            {events, sse} = SSE.push(Map.get(resp.private, :sse, SSE.new()), chunk)
+
+            {state, _} =
+              Enum.reduce(events, {Map.get(resp.private, :acc, init), :ok}, fn event, acc ->
+                absorb(event, acc, on_delta)
+              end)
+
+            private =
+              resp.private
+              |> Map.put(:sse, sse)
+              |> Map.put(:acc, state)
+
+            {:cont, {req, %{resp | private: private}}}
+          end
+        )
+
+      case response do
+        %Req.Response{status: 200, private: private} ->
+          acc = Map.get(private, :acc, init)
+
+          {:ok,
+           %{
+             text: acc.text,
+             reasoning: acc.reasoning,
+             finish_reason: acc.finish,
+             usage: acc.usage
+           }}
+
+        %Req.Response{status: status, body: body} ->
+          {:error, {:http, status, redact(body)}}
+      end
+    rescue
+      e in Req.TransportError -> {:error, {:transport, redact(Exception.message(e))}}
+      e -> {:error, {:exception, redact(Exception.message(e))}}
     end
   end
 

@@ -28,13 +28,74 @@ defmodule ApiaryWeb.Markdown do
   defp blocks(["# " <> line | rest], acc), do: blocks(rest, ["<h3>#{inline(line)}</h3>" | acc])
   defp blocks(["## " <> line | rest], acc), do: blocks(rest, ["<h4>#{inline(line)}</h4>" | acc])
   defp blocks(["### " <> line | rest], acc), do: blocks(rest, ["<h4>#{inline(line)}</h4>" | acc])
+  defp blocks(["---" | rest], acc), do: blocks(rest, ["<hr>" | acc])
+  defp blocks(["***" | rest], acc), do: blocks(rest, ["<hr>" | acc])
+
+  defp blocks([line, separator | rest], acc)
+       when is_binary(line) and is_binary(separator) do
+    if table_header?(line) and table_separator?(separator) do
+      table_block([line | rest], acc)
+    else
+      table_or_block(line, [separator | rest], acc)
+    end
+  end
 
   defp blocks([line | rest], acc) do
+    table_or_block(line, rest, acc)
+  end
+
+  defp table_or_block(line, rest, acc) do
     cond do
       bullet?(line) -> list_block([line | rest], [], acc)
       numbered?(line) -> numbered_block([line | rest], [], acc)
       true -> blocks(rest, ["<p>#{inline(line)}</p>" | acc])
     end
+  end
+
+  defp table_header?(line), do: String.starts_with?(String.trim(line), "|")
+
+  defp table_separator?(line) do
+    line
+    |> String.trim()
+    |> String.starts_with?("|")
+    |> Kernel.&&(String.contains?(line, "-"))
+    |> Kernel.&&(
+      line
+      |> String.replace("|", "")
+      |> String.replace("-", "")
+      |> String.replace(":", "")
+      |> String.trim()
+      |> String.replace(~r/\s/, "", global: false) == ""
+    )
+  end
+
+  defp table_block([header, _separator | rest], acc) do
+    {row_lines, remaining} = Enum.split_while(rest, &table_header?/1)
+    html = table_html(header, row_lines)
+    blocks(remaining, [html | acc])
+  end
+
+  defp table_html(header, rows) do
+    head_cells = header |> table_cells() |> Enum.map(&"<th>#{inline(&1)}</th>") |> Enum.join()
+
+    body_rows =
+      rows
+      |> Enum.map(fn row ->
+        cells = row |> table_cells() |> Enum.map(&"<td>#{inline(&1)}</td>") |> Enum.join()
+        "<tr>#{cells}</tr>"
+      end)
+      |> Enum.join()
+
+    "<div class=\"markdown-table-wrap\"><table><thead><tr>#{head_cells}</tr></thead><tbody>#{body_rows}</tbody></table></div>"
+  end
+
+  defp table_cells(line) do
+    line
+    |> String.trim()
+    |> String.trim_leading("|")
+    |> String.trim_trailing("|")
+    |> String.split("|")
+    |> Enum.map(&String.trim/1)
   end
 
   defp code_block([], lines, acc) do
