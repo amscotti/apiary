@@ -34,7 +34,7 @@ defmodule ApiaryWeb.Markdown do
   defp blocks([line, separator | rest], acc)
        when is_binary(line) and is_binary(separator) do
     if table_header?(line) and table_separator?(separator) do
-      table_block([line | rest], acc)
+      table_block([line, separator | rest], acc)
     else
       table_or_block(line, [separator | rest], acc)
     end
@@ -48,6 +48,7 @@ defmodule ApiaryWeb.Markdown do
     cond do
       bullet?(line) -> list_block([line | rest], [], acc)
       numbered?(line) -> numbered_block([line | rest], [], acc)
+      blockquote?(line) -> blockquote_block([line | rest], [], acc)
       true -> blocks(rest, ["<p>#{inline(line)}</p>" | acc])
     end
   end
@@ -55,18 +56,19 @@ defmodule ApiaryWeb.Markdown do
   defp table_header?(line), do: String.starts_with?(String.trim(line), "|")
 
   defp table_separator?(line) do
-    line
-    |> String.trim()
-    |> String.starts_with?("|")
-    |> Kernel.&&(String.contains?(line, "-"))
-    |> Kernel.&&(
-      line
-      |> String.replace("|", "")
-      |> String.replace("-", "")
-      |> String.replace(":", "")
-      |> String.trim()
-      |> String.replace(~r/\s/, "", global: false) == ""
-    )
+    trimmed = String.trim(line)
+
+    String.starts_with?(trimmed, "|") and
+      String.contains?(trimmed, "-") and
+      trimmed
+      |> table_cells()
+      |> then(fn cells ->
+        cells != [] and
+          Enum.all?(cells, fn cell ->
+            stripped = Regex.replace(~r/\s+/, cell, "")
+            stripped != "" and Regex.match?(~r/^:?-{1,}:?$/, stripped)
+          end)
+      end)
   end
 
   defp table_block([header, _separator | rest], acc) do
@@ -111,6 +113,41 @@ defmodule ApiaryWeb.Markdown do
   defp bullet?(line), do: String.starts_with?(line, "- ") or String.starts_with?(line, "* ")
 
   defp numbered?(line), do: Regex.match?(~r/^\d+\.\s/, line)
+
+  defp blockquote?(line) do
+    trimmed = String.trim_leading(line)
+    trimmed == "&gt;" or String.starts_with?(trimmed, "&gt; ")
+  end
+
+  defp strip_blockquote_prefix(line) do
+    trimmed = String.trim_leading(line)
+
+    cond do
+      String.starts_with?(trimmed, "&gt; ") -> String.replace_prefix(trimmed, "&gt; ", "")
+      trimmed == "&gt;" -> ""
+      true -> trimmed
+    end
+  end
+
+  defp blockquote_block([line | rest], lines, acc) do
+    if blockquote?(line) do
+      blockquote_block(rest, [strip_blockquote_prefix(line) | lines], acc)
+    else
+      blocks([line | rest], [render_blockquote(lines) | acc])
+    end
+  end
+
+  defp blockquote_block([], lines, acc), do: [render_blockquote(lines) | acc]
+
+  defp render_blockquote(lines) do
+    content =
+      lines
+      |> Enum.reverse()
+      |> Enum.reject(&(&1 == ""))
+      |> Enum.map_join("<br>", &inline/1)
+
+    "<blockquote><p>#{content}</p></blockquote>"
+  end
 
   defp list_block([line | rest], items, acc) do
     if bullet?(line) do

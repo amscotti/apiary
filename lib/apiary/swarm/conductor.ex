@@ -48,19 +48,25 @@ defmodule Apiary.Swarm.Conductor do
       plan: nil,
       tasks: %{},
       agents: %{},
+      agent_monitors: %{},
       active: MapSet.new(),
       agent_tasks: %{},
       queue: [],
       wakes: %{},
       wake_agents: MapSet.new(),
+      pending_human_messages: [],
       spin_counts: %{},
       fail_retries: %{},
       turns_since_steer: 0,
       task_turns: %{},
       steer_ref: nil,
       verify_dispatched: false,
+      verify_backoff_ref: nil,
       synthesizing: false,
+      summary_posted: false,
       summary_ref: nil,
+      reap_ref: nil,
+      stall_ref: nil,
       status: :planning,
       last_activity: now(),
       stall_warned: false,
@@ -73,15 +79,16 @@ defmodule Apiary.Swarm.Conductor do
   @impl true
   def handle_continue(:setup, state) do
     Phoenix.PubSub.subscribe(Apiary.PubSub, Board.topic(state.public_id))
+    Apiary.Swarm.RunMonitor.watch(self(), state.public_id)
     coordinator = ensure_agent(state, "orchestra", :coordinator)
     Runs.update_agent(coordinator, %{status: :working, current_activity: "Planning the split"})
     coordinator = Runs.get_agent(state.run.id, "orchestra")
     board_register(state, coordinator)
     human = ensure_agent(state, "you", :human)
     board_register(state, human)
-    Process.send_after(self(), :stall_check, 15_000)
+    stall_ref = Process.send_after(self(), :stall_check, 15_000)
     send(self(), :plan)
-    {:noreply, put_in(state.agents["orchestra"], coordinator)}
+    {:noreply, %{state | stall_ref: stall_ref} |> put_in([:agents, "orchestra"], coordinator)}
   end
 
   @impl true
@@ -110,13 +117,25 @@ defmodule Apiary.Swarm.Conductor do
     {:noreply, %{state | plan_ref: task.ref}}
   end
 
-  def handle_info({ref, result}, %{plan_ref: ref} = state) do
+  def handle_info({ref, result}, %{plan_ref: ref, status: :planning} = state) do
     Process.demonitor(ref, [:flush])
-    handle_plan_result(state, result)
+    handle_plan_result(%{state | plan_ref: nil}, result)
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, %{plan_ref: ref} = state) do
-    handle_plan_result(state, {:error, {:planner_down, reason}})
+  def handle_info({ref, _result}, %{plan_ref: ref} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, %{state | plan_ref: nil}}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{plan_ref: ref, status: :planning} = state
+      ) do
+    handle_plan_result(%{state | plan_ref: nil}, {:error, {:planner_down, reason}})
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{plan_ref: ref} = state) do
+    {:noreply, %{state | plan_ref: nil}}
   end
 
   def handle_info({:draft, _key, _preview}, state) do
@@ -139,7 +158,7 @@ defmodule Apiary.Swarm.Conductor do
       payload.sender_key == "you" ->
         {:noreply, handle_human_message(state, payload)}
 
-      conversational ->
+      conversational and state.status == :running ->
         {:noreply, maybe_queue_wakes(state, payload)}
 
       true ->
@@ -147,97 +166,185 @@ defmodule Apiary.Swarm.Conductor do
     end
   end
 
-  def handle_info({ref, result}, %{summary_ref: ref} = state) do
+  def handle_info({ref, result}, %{summary_ref: ref, status: :running} = state) do
     Process.demonitor(ref, [:flush])
     handle_summary_result(%{state | summary_ref: nil}, result)
   end
 
-  def handle_info({:DOWN, ref, :process, _pid, reason}, %{summary_ref: ref} = state) do
+  def handle_info({ref, _result}, %{summary_ref: ref} = state) do
+    Process.demonitor(ref, [:flush])
+    {:noreply, %{state | summary_ref: nil}}
+  end
+
+  def handle_info(
+        {:DOWN, ref, :process, _pid, reason},
+        %{summary_ref: ref, status: :running} = state
+      ) do
     handle_summary_result(%{state | summary_ref: nil}, {:error, {:summary_down, reason}})
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, _reason}, %{summary_ref: ref} = state) do
+    {:noreply, %{state | summary_ref: nil}}
   end
 
   def handle_info({:turn_done, key, task_key, payload, turn, mode}, state)
       when is_binary(task_key) or is_nil(task_key) do
-    handle_turn_done(state, key, task_key, payload, turn, mode)
+    if state.status == :running do
+      handle_turn_done(state, key, task_key, payload, turn, mode)
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:turn_done, key, payload, turn, mode}, state) do
-    {task_key, state} = take_agent_task(state, key)
-    handle_turn_done(state, key, task_key, payload, turn, mode)
+    if state.status == :running do
+      {task_key, state} = take_agent_task(state, key)
+      handle_turn_done(state, key, task_key, payload, turn, mode)
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:verify_done, _key, verdicts, payload}, state) do
-    state = %{
-      state
-      | active: MapSet.delete(state.active, "verifier"),
-        last_activity: now(),
-        wakes: %{}
-    }
+    if state.status == :running do
+      {_tk, state} = take_agent_task(state, "verifier")
 
-    state = apply_verdicts(state, verdicts, payload)
-    state = dispatch(state)
-    {:noreply, check_completion(check_caps(state))}
+      state = %{
+        state
+        | active: MapSet.delete(state.active, "verifier"),
+          last_activity: now(),
+          wakes: %{}
+      }
+
+      state = apply_verdicts(state, verdicts, payload)
+      state = dispatch(state)
+      {:noreply, check_completion(check_caps(state))}
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:turn_failed, key, task_key, reason}, state) do
-    handle_turn_failed(state, key, task_key, reason)
+    if state.status == :running do
+      handle_turn_failed(state, key, task_key, reason)
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:turn_failed, key, reason}, state) do
-    {task_key, state} = take_agent_task(state, key)
-    handle_turn_failed(state, key, task_key, reason)
+    if state.status == :running do
+      {task_key, state} = take_agent_task(state, key)
+      handle_turn_failed(state, key, task_key, reason)
+    else
+      {:noreply, state}
+    end
   end
 
   def handle_info({:agent_exhausted, key, reason}, state) do
-    state = %{
-      state
-      | active: MapSet.delete(state.active, key),
-        wake_agents: MapSet.delete(Map.get(state, :wake_agents, MapSet.new()), key)
-    }
+    if state.status != :running do
+      {:noreply, state}
+    else
+      state = %{
+        state
+        | active: MapSet.delete(state.active, key),
+          wake_agents: MapSet.delete(Map.get(state, :wake_agents, MapSet.new()), key),
+          last_activity: now()
+      }
 
-    {task_key, state} = take_agent_task(state, key)
+      {task_key, state} = take_agent_task(state, key)
 
-    state =
-      case task_by_key(state, task_key) || task_for_agent(state, key) do
-        nil ->
-          state
+      state =
+        case task_by_key(state, task_key) || task_for_agent(state, key) do
+          %{status: s} = task when s in [:running, :ready, :pending] ->
+            next_status = if is_nil(task.result_seq), do: :blocked, else: :awaiting_verify
+            {:ok, updated} = Runs.update_task(task, %{status: next_status})
+            state = put_in(state.tasks[updated.key], updated)
+            if next_status == :awaiting_verify, do: rearm_verifier(state), else: state
 
-        task ->
-          {:ok, updated} = Runs.update_task(task, %{status: :ready})
-          put_in(state.tasks[updated.key], updated)
-      end
+          _ ->
+            state
+        end
 
-    post_system(state, "#{handle(key)} hit a soft limit (#{reason}); re-queued for another pass.")
-    state = dispatch(state)
-    {:noreply, check_completion(check_caps(state))}
+      post_system(state, "#{handle(key)} reached soft limit (#{reason}); advancing.")
+      state = dispatch(state)
+      {:noreply, check_completion(check_caps(state))}
+    end
   end
 
   def handle_info({ref, result}, %{steer_ref: ref} = state) do
     Process.demonitor(ref, [:flush])
-    {:noreply, handle_steer_result(%{state | steer_ref: nil}, result)}
+
+    if state.status == :running do
+      {:noreply, handle_steer_result(%{state | steer_ref: nil}, result)}
+    else
+      {:noreply, %{state | steer_ref: nil}}
+    end
   end
 
   def handle_info({:DOWN, ref, :process, _pid, _reason}, %{steer_ref: ref} = state) do
     {:noreply, %{state | steer_ref: nil}}
   end
 
+  def handle_info(:dispatch_after_backoff, state) do
+    state = Map.put(state, :verify_backoff_ref, nil)
+
+    if state.status == :running do
+      state = dispatch(state)
+      {:noreply, check_completion(check_caps(state))}
+    else
+      {:noreply, state}
+    end
+  end
+
+  def handle_info({:reap, ref}, %{reap_ref: ref} = state) do
+    if state.status in [:complete, :failed, :capped, :stopped] and state.board != nil do
+      Apiary.Swarm.RunMonitor.unwatch(state.public_id)
+
+      Task.Supervisor.start_child(Apiary.TaskSupervisor, fn ->
+        Apiary.Runs.terminate_supervisor(state.public_id)
+      end)
+    end
+
+    {:noreply, Map.put(state, :reap_ref, nil)}
+  end
+
   def handle_info(:stall_check, state) do
-    Process.send_after(self(), :stall_check, 15_000)
-    idle = now() - state.last_activity
+    if state.status in [:complete, :failed, :capped, :stopped] do
+      {:noreply, Map.put(state, :stall_ref, nil)}
+    else
+      stall_ref = Process.send_after(self(), :stall_check, 15_000)
+      state = Map.put(state, :stall_ref, stall_ref)
+      idle = now() - state.last_activity
 
-    cond do
-      state.status in [:complete, :failed, :capped, :stopped] ->
+      cond do
+        idle >= @stall_fail_ms ->
+          {:noreply, finish(state, :failed, "No progress for #{div(idle, 1000)}s; run stopped.")}
+
+        idle >= @stall_warn_ms and not state.stall_warned ->
+          post_system(state, "No board activity for #{div(idle, 1000)}s. #{active_label(state)}")
+          {:noreply, %{state | stall_warned: true}}
+
+        true ->
+          {:noreply, state}
+      end
+    end
+  end
+
+  def handle_info({:DOWN, ref, :process, _pid, reason}, state) do
+    case Map.pop(Map.get(state, :agent_monitors, %{}), ref) do
+      {nil, _} ->
         {:noreply, state}
 
-      idle >= @stall_fail_ms ->
-        {:noreply, finish(state, :failed, "No progress for #{div(idle, 1000)}s; run stopped.")}
+      {key, monitors} ->
+        state = %{state | agent_monitors: monitors}
 
-      idle >= @stall_warn_ms and not state.stall_warned ->
-        post_system(state, "No board activity for #{div(idle, 1000)}s. #{active_label(state)}")
-        {:noreply, %{state | stall_warned: true}}
-
-      true ->
-        {:noreply, state}
+        if state.status == :running and MapSet.member?(state.active, key) do
+          {task_key, state} = take_agent_task(state, key)
+          handle_turn_failed(state, key, task_key, {:agent_down, reason})
+        else
+          {:noreply, state}
+        end
     end
   end
 
@@ -307,25 +414,27 @@ defmodule Apiary.Swarm.Conductor do
         last_activity: now()
     }
 
-    task = task_by_key(state, task_key) || task_for_agent(state, key)
+    task = task_by_key(state, task_key)
 
     state =
       case task do
-        nil ->
-          state
-
-        task ->
+        %{status: :running} = running_task ->
           retries_map = Map.get(state, :fail_retries, %{})
-          retries = Map.get(retries_map, task.key, 0)
+          retries = Map.get(retries_map, running_task.key, 0)
 
           if retries < 3 do
-            {:ok, updated} = Runs.update_task(task, %{status: :ready})
+            {:ok, updated} = Runs.update_task(running_task, %{status: :ready})
+            broadcast(state, :tasks_changed)
             state = put_in(state.tasks[updated.key], updated)
-            Map.put(state, :fail_retries, Map.put(retries_map, task.key, retries + 1))
+            Map.put(state, :fail_retries, Map.put(retries_map, running_task.key, retries + 1))
           else
-            {:ok, updated} = Runs.update_task(task, %{status: :blocked})
+            {:ok, updated} = Runs.update_task(running_task, %{status: :blocked})
+            broadcast(state, :tasks_changed)
             put_in(state.tasks[updated.key], updated)
           end
+
+        _ ->
+          state
       end
 
     state = dispatch(state)
@@ -339,12 +448,15 @@ defmodule Apiary.Swarm.Conductor do
       {:ok, %{text: text, usage: usage}} ->
         case Plan.parse(text, Budget.get(:max_agents)) do
           {:ok, plan, verify_task} ->
-            state =
-              state
-              |> add_usage(usage)
-              |> setup_plan(plan, verify_task)
+            state = add_usage(state, usage)
 
-            {:noreply, dispatch(state)}
+            case setup_plan(state, plan, verify_task) do
+              {:ok, next_state} ->
+                {:noreply, dispatch(next_state)}
+
+              {:error, reason} ->
+                {:noreply, finish(state, :failed, reason)}
+            end
 
           {:error, reasons} ->
             {:noreply,
@@ -368,19 +480,23 @@ defmodule Apiary.Swarm.Conductor do
 
     chips = Map.new(task_specs, fn spec -> {spec.agent, spec.role} end)
 
-    agents =
+    agent_specs =
       [{"orchestra", :coordinator} | Enum.map(task_specs, &{&1.agent, role_for(&1)})]
       |> Enum.uniq_by(&elem(&1, 0))
-      |> Enum.map(fn {key, role} ->
-        {key, ensure_agent(state, key, role, role_chip: chips[key])}
+
+    {agents, _state_acc} =
+      Enum.reduce(agent_specs, {%{}, state}, fn {key, role}, {acc_agents, acc_state} ->
+        agent = ensure_agent(acc_state, key, role, role_chip: chips[key])
+        next_agents = Map.put(acc_agents, key, agent)
+        next_state = %{acc_state | agents: Map.merge(acc_state.agents, next_agents)}
+        {next_agents, next_state}
       end)
-      |> Map.new()
 
     Enum.each(agents, fn {_key, agent} -> board_register(state, agent) end)
     broadcast(state, :agents_changed)
 
-    tasks =
-      Enum.map(task_specs, fn spec ->
+    task_insert =
+      Enum.reduce_while(task_specs, {:ok, []}, fn spec, {:ok, acc} ->
         attrs = %{
           key: spec.key,
           title: spec.title,
@@ -394,66 +510,96 @@ defmodule Apiary.Swarm.Conductor do
         }
 
         case Runs.create_task(state.run.id, attrs) do
-          {:ok, task} -> task
-          {:error, changeset} -> raise "task insert failed: #{inspect(changeset.errors)}"
+          {:ok, task} ->
+            {:cont, {:ok, [task | acc]}}
+
+          {:error, changeset} ->
+            {:halt, {:error, "task #{spec.key} insert failed: #{inspect(changeset.errors)}"}}
         end
       end)
-      |> Map.new(&{&1.key, &1})
 
-    posts =
-      Enum.map(task_specs, fn spec ->
-        """
-        **Brief — #{spec.title}** — #{handle(spec.agent)}
+    case task_insert do
+      {:error, reason} ->
+        {:error, reason}
 
-        - You own: #{join(spec.owns, "the work described")}
-        - Do not touch: #{join(spec.must_not_touch, "other agents' work")}
-        - Done looks like: #{spec.done || "a complete answer"}
+      {:ok, inserted} ->
+        tasks = Map.new(inserted, &{&1.key, &1})
 
-        Post your result here and mention the next agent. Search iteratively
-        if current facts matter.
-        """
-      end)
+        posts =
+          Enum.map(task_specs, fn spec ->
+            """
+            **Brief — #{spec.title}** — #{handle(spec.agent)}
 
-    Enum.each(Enum.zip(task_specs, posts), fn {spec, body} ->
-      coordinator_post(state, %{kind: :task, body: body, to: [spec.agent]})
-    end)
+            - You own: #{join(spec.owns, "the work described")}
+            - Do not touch: #{join(spec.must_not_touch, "other agents' work")}
+            - Done looks like: #{spec.done || "a complete answer"}
 
-    Runs.set_status(state.run, :running)
+            Post your result here and mention the next agent. Search iteratively
+            if current facts matter.
+            """
+          end)
 
-    Runs.update_agent_by_key(state.run.id, "orchestra", %{
-      status: :working,
-      current_activity: "Coordinating #{length(task_specs)} tasks"
-    })
+        Enum.each(Enum.zip(task_specs, posts), fn {spec, body} ->
+          coordinator_post(state, %{kind: :task, body: body, to: [spec.agent]})
+        end)
 
-    {:ok, run} =
-      Runs.update_run(state.run, %{
-        title: plan.swarm_name,
-        meta: %{
-          "goal" => plan.goal,
-          "done_looks_like" => plan.done_looks_like,
-          "team" => Enum.map(task_specs, & &1.agent),
-          "tasks" =>
-            Enum.map(task_specs, &%{"key" => &1.key, "title" => &1.title, "done" => &1.done})
-        }
-      })
+        {:ok, running_run} = Runs.set_status(state.run, :running)
 
-    broadcast(
-      state,
-      {:run_status,
-       %{
-         status: :running,
-         title: plan.swarm_name,
-         goal: plan.goal,
-         done_looks_like: plan.done_looks_like,
-         tasks: Enum.map(task_specs, & &1.key)
-       }}
-    )
+        Runs.update_agent_by_key(state.run.id, "orchestra", %{
+          status: :working,
+          current_activity: "Coordinating #{length(task_specs)} tasks"
+        })
 
-    %{state | plan: plan, tasks: tasks, agents: agents, status: :running, run: run}
-    |> tap(&broadcast(&1, :tasks_changed))
+        {:ok, run} =
+          Runs.update_run(running_run, %{
+            title: plan.swarm_name,
+            meta: %{
+              "goal" => plan.goal,
+              "done_looks_like" => plan.done_looks_like,
+              "team" => Enum.map(task_specs, & &1.agent),
+              "tasks" =>
+                Enum.map(task_specs, &%{"key" => &1.key, "title" => &1.title, "done" => &1.done})
+            }
+          })
+
+        broadcast(
+          state,
+          {:run_status,
+           %{
+             status: :running,
+             title: plan.swarm_name,
+             goal: plan.goal,
+             done_looks_like: plan.done_looks_like,
+             tasks: Enum.map(task_specs, & &1.key)
+           }}
+        )
+
+        pending_human = Map.get(state, :pending_human_messages, [])
+
+        next_state =
+          %{
+            state
+            | plan: plan,
+              tasks: tasks,
+              agents: agents,
+              status: :running,
+              run: run,
+              pending_human_messages: []
+          }
+          |> tap(&broadcast(&1, :tasks_changed))
+
+        next_state =
+          Enum.reduce(pending_human, next_state, fn payload, acc ->
+            handle_human_message(acc, payload)
+          end)
+
+        {:ok, next_state}
+    end
   end
 
   # -- dispatch ---------------------------------------------------------------
+
+  defp dispatch(%{status: status} = state) when status != :running, do: state
 
   defp dispatch(state) do
     state = drain_wakes(state)
@@ -507,12 +653,13 @@ defmodule Apiary.Swarm.Conductor do
 
     verify_ready =
       if verifier? do
-        Enum.any?(task.depends_on, fn dep ->
-          case Map.get(state.tasks, dep) do
-            %{status: :awaiting_verify} -> true
-            _ -> false
-          end
-        end)
+        Map.get(state, :verify_backoff_ref) == nil and
+          Enum.any?(task.depends_on, fn dep ->
+            case Map.get(state.tasks, dep) do
+              %{status: :awaiting_verify} -> true
+              _ -> false
+            end
+          end)
       else
         true
       end
@@ -523,13 +670,16 @@ defmodule Apiary.Swarm.Conductor do
   end
 
   defp dispatch_task(state, task) do
-    ensure_agent_process(state, task.assignee_key)
+    {agent_ok?, state} = ensure_agent_process(state, task.assignee_key)
 
-    case Map.get(state.agents, task.assignee_key) do
-      nil ->
+    case {agent_ok?, Map.get(state.agents, task.assignee_key)} do
+      {false, _} ->
         state
 
-      _agent ->
+      {true, nil} ->
+        state
+
+      {true, _agent} ->
         case Runs.claim_task(state.run.id, task.key, task.assignee_key) do
           :ok ->
             task = %{task | status: :running}
@@ -549,16 +699,33 @@ defmodule Apiary.Swarm.Conductor do
     end
   end
 
+  defp ensure_agent_process(state, key) when key in ["you", "orchestra"], do: {false, state}
+
   defp ensure_agent_process(state, key) do
     case Registry.lookup(Apiary.AgentRegistry, {state.public_id, key}) do
-      [{_pid, _}] ->
-        :ok
+      [{pid, _}] ->
+        {true, monitor_agent(state, key, pid)}
 
       [] ->
         spec =
           {Agent, run: state.run, public_id: state.public_id, key: key, conductor: self()}
 
-        DynamicSupervisor.start_child(state.agent_supervisor, spec)
+        case DynamicSupervisor.start_child(state.agent_supervisor, spec) do
+          {:ok, pid} -> {true, monitor_agent(state, key, pid)}
+          {:error, {:already_started, pid}} -> {true, monitor_agent(state, key, pid)}
+          _ -> {false, state}
+        end
+    end
+  end
+
+  defp monitor_agent(state, key, pid) when is_pid(pid) do
+    monitors = Map.get(state, :agent_monitors, %{})
+
+    if Enum.any?(monitors, fn {_ref, k} -> k == key end) do
+      state
+    else
+      ref = Process.monitor(pid)
+      %{state | agent_monitors: Map.put(monitors, ref, key)}
     end
   end
 
@@ -683,15 +850,28 @@ defmodule Apiary.Swarm.Conductor do
     end
   end
 
+  defp handle_human_message(%{status: :planning} = state, payload) do
+    pending = Map.get(state, :pending_human_messages, []) ++ [payload]
+    %{state | pending_human_messages: pending}
+  end
+
   defp handle_human_message(state, payload) do
     state =
       if state.status in [:complete, :failed, :capped, :stopped] do
-        {:ok, run} = Runs.update_run(state.run, %{status: :running, error: nil})
+        cancel_timer(Map.get(state, :reap_ref))
+        cancel_timer(Map.get(state, :stall_ref))
+        Apiary.Swarm.RunMonitor.watch(self(), state.public_id)
+
+        fresh_run = Runs.get_run!(state.run.id)
+        {:ok, run} = Runs.set_status(fresh_run, :running, %{error: nil, completed_at: nil})
+        stall_ref = Process.send_after(self(), :stall_check, 15_000)
         broadcast(state, {:run_status, %{status: :running}})
 
         Map.merge(state, %{
           status: :running,
           run: run,
+          reap_ref: nil,
+          stall_ref: stall_ref,
           last_activity: now(),
           stall_warned: false,
           wakes: %{}
@@ -719,7 +899,7 @@ defmodule Apiary.Swarm.Conductor do
       Enum.filter(targets, fn key ->
         case Map.get(state.agents, key) do
           nil -> false
-          agent -> agent.role == :worker
+          agent -> agent.role in [:worker, :verifier]
         end
       end)
 
@@ -752,13 +932,10 @@ defmodule Apiary.Swarm.Conductor do
         if MapSet.size(state.active) >= Budget.get(:max_concurrency) do
           state
         else
-          ensure_agent_process(state, key)
+          {agent_ok?, state} = ensure_agent_process(state, key)
 
-          case Map.get(state.agents, key) do
-            nil ->
-              %{state | queue: rest}
-
-            _agent ->
+          case {agent_ok?, Map.get(state.agents, key)} do
+            {true, _agent} ->
               Agent.turn(state.public_id, key, nil, :wake)
 
               %{
@@ -767,6 +944,9 @@ defmodule Apiary.Swarm.Conductor do
                   active: MapSet.put(state.active, key),
                   wake_agents: MapSet.put(Map.get(state, :wake_agents, MapSet.new()), key)
               }
+
+            _ ->
+              %{state | queue: rest}
           end
         end
 
@@ -787,8 +967,9 @@ defmodule Apiary.Swarm.Conductor do
           else: task.result_seq
 
       {:ok, updated} = Runs.update_task(task, %{status: :awaiting_verify, result_seq: result_seq})
+      state = put_in(state.tasks[updated.key], updated) |> rearm_verifier()
       broadcast(state, :tasks_changed)
-      put_in(state.tasks[updated.key], updated)
+      state
     else
       state
     end
@@ -816,10 +997,13 @@ defmodule Apiary.Swarm.Conductor do
 
         turns = Map.get(Map.get(state, :task_turns, %{}), task.key, 0)
 
-        {new_status, meta} =
+        {new_status, meta, stalled_no_deliverable?} =
           cond do
             new_status == :ready and result_seq != nil and turns >= @max_turns_before_verify ->
-              {:awaiting_verify, Map.delete(task.meta || %{}, "turn_nudge")}
+              {:awaiting_verify, Map.delete(task.meta || %{}, "turn_nudge"), false}
+
+            new_status == :ready and result_seq == nil and turns >= @max_turns_before_verify ->
+              {:blocked, Map.delete(task.meta || %{}, "turn_nudge"), true}
 
             new_status == :ready and turns >= @turn_nudge_threshold ->
               {new_status,
@@ -827,19 +1011,35 @@ defmodule Apiary.Swarm.Conductor do
                  task.meta || %{},
                  "turn_nudge",
                  "Wrap up your findings now and set \"status\": \"done\" on your next turn with your complete deliverable."
-               )}
+               ), false}
 
             new_status in [:awaiting_verify, :done] ->
-              {new_status, Map.delete(task.meta || %{}, "turn_nudge")}
+              {new_status, Map.delete(task.meta || %{}, "turn_nudge"), false}
 
             true ->
-              {new_status, task.meta || %{}}
+              {new_status, task.meta || %{}, false}
           end
 
         case Runs.update_task(task, %{status: new_status, result_seq: result_seq, meta: meta}) do
           {:ok, updated} ->
+            state = put_in(state.tasks[updated.key], updated)
+
+            state =
+              if new_status == :awaiting_verify do
+                rearm_verifier(state)
+              else
+                state
+              end
+
+            if stalled_no_deliverable? and state.board != nil do
+              post_system(
+                state,
+                "Task `#{task.key}` produced no substantive deliverable after #{turns} turns; marking blocked."
+              )
+            end
+
             broadcast(state, :tasks_changed)
-            put_in(state.tasks[updated.key], updated)
+            state
 
           _ ->
             state
@@ -878,15 +1078,15 @@ defmodule Apiary.Swarm.Conductor do
             LLM.client_for(state.run).stream(request, fn _ -> :ok end)
           end)
 
-        %{state | steer_ref: polled.ref, turns_since_steer: 0}
+        Map.merge(state, %{steer_ref: polled.ref, turns_since_steer: 0})
     end
   end
 
   defp handle_steer_result(state, {:ok, %{text: text, usage: usage}}) do
     state = add_usage(state, usage)
 
-    case Jason.decode(String.trim(text)) do
-      {:ok, map} when is_map(map) ->
+    case Plan.extract_json_object(text) do
+      {:ok, map} ->
         action = map["action"] || "continue"
         say = String.trim(to_string(map["say"] || ""))
         to = List.wrap(map["to"] || [])
@@ -922,8 +1122,9 @@ defmodule Apiary.Swarm.Conductor do
               } = task
               when assignee != "verifier" and status in [:ready, :running, :blocked] ->
                 {:ok, updated} = Runs.update_task(task, %{status: :awaiting_verify})
+                acc = put_in(acc.tasks[updated.key], updated) |> rearm_verifier()
                 broadcast(acc, :tasks_changed)
-                put_in(acc.tasks[updated.key], updated)
+                acc
 
               _ ->
                 acc
@@ -935,7 +1136,8 @@ defmodule Apiary.Swarm.Conductor do
         |> preempt_wakes_for_verifier()
         |> dispatch()
 
-      _ ->
+      {:error, reason} ->
+        Logger.warning("ignoring unparsable steer output (#{inspect(reason)})")
         state
     end
   end
@@ -946,24 +1148,81 @@ defmodule Apiary.Swarm.Conductor do
     covers = state.plan.verifier_covers
     feedback = payload && payload.body
 
-    state =
-      Enum.reduce(covers, state, fn key, acc ->
+    {state, needs_backoff?} =
+      Enum.reduce(covers, {state, false}, fn key, {acc, backoff?} ->
         case Map.get(acc.tasks, key) do
           nil ->
-            acc
+            {acc, backoff?}
 
           task ->
             case Map.fetch(verdicts, key) do
               :error ->
-                case Runs.update_task(task, %{status: :awaiting_verify}) do
-                  {:ok, updated} -> put_in(acc.tasks[updated.key], updated)
-                  _ -> acc
+                next_attempts = (task.verify_attempts || 0) + 1
+
+                cond do
+                  next_attempts <= @max_remediation_rounds ->
+                    case Runs.update_task(task, %{
+                           status: :awaiting_verify,
+                           verify_attempts: next_attempts
+                         }) do
+                      {:ok, updated} ->
+                        {put_in(acc.tasks[updated.key], updated), true}
+
+                      _ ->
+                        {acc, true}
+                    end
+
+                  not is_nil(task.result_seq) ->
+                    caveat =
+                      "Verifier omitted an explicit verdict after #{next_attempts} review rounds."
+
+                    meta =
+                      (task.meta || %{})
+                      |> Map.put("verified_with_caveats", true)
+                      |> Map.put("verifier_caveat", caveat)
+                      |> Map.delete("turn_nudge")
+
+                    {:ok, updated} =
+                      Runs.update_task(task, %{
+                        status: :done,
+                        verify_attempts: next_attempts,
+                        meta: meta
+                      })
+
+                    if acc.board != nil do
+                      coordinator_post(acc, %{
+                        kind: :status,
+                        body:
+                          "Advancing `#{task.key}` to synthesis with noted caveats after incomplete verifier verdicts.",
+                        to: []
+                      })
+                    end
+
+                    {put_in(acc.tasks[updated.key], updated), backoff?}
+
+                  true ->
+                    {:ok, updated} =
+                      Runs.update_task(task, %{
+                        status: :failed,
+                        verify_attempts: next_attempts
+                      })
+
+                    if acc.board != nil do
+                      coordinator_post(acc, %{
+                        kind: :status,
+                        body:
+                          "Task `#{task.key}` failed after verifier omitted verdicts for #{next_attempts} rounds with no deliverable.",
+                        to: []
+                      })
+                    end
+
+                    {put_in(acc.tasks[updated.key], updated), backoff?}
                 end
 
               {:ok, "pass"} ->
                 meta = Map.delete(task.meta || %{}, "turn_nudge")
                 {:ok, updated} = Runs.update_task(task, %{status: :done, meta: meta})
-                put_in(acc.tasks[updated.key], updated)
+                {put_in(acc.tasks[updated.key], updated), backoff?}
 
               {:ok, _fail} ->
                 next_attempts = (task.verify_attempts || 0) + 1
@@ -984,7 +1243,7 @@ defmodule Apiary.Swarm.Conductor do
 
                     task_turns = Map.get(acc, :task_turns, %{}) |> Map.put(key, 0)
                     acc = Map.put(acc, :task_turns, task_turns)
-                    put_in(acc.tasks[updated.key], updated)
+                    {put_in(acc.tasks[updated.key], updated), backoff?}
 
                   not is_nil(task.result_seq) ->
                     caveat =
@@ -1016,7 +1275,7 @@ defmodule Apiary.Swarm.Conductor do
                       })
                     end
 
-                    put_in(acc.tasks[updated.key], updated)
+                    {put_in(acc.tasks[updated.key], updated), backoff?}
 
                   true ->
                     {:ok, updated} =
@@ -1025,30 +1284,59 @@ defmodule Apiary.Swarm.Conductor do
                         verify_attempts: next_attempts
                       })
 
-                    put_in(acc.tasks[updated.key], updated)
+                    {put_in(acc.tasks[updated.key], updated), backoff?}
                 end
             end
         end
       end)
 
-    case Enum.find(Map.values(state.tasks), &(&1.assignee_key == "verifier")) do
+    state =
+      case Enum.find(Map.values(state.tasks), &(&1.assignee_key == "verifier")) do
+        nil ->
+          broadcast(state, :tasks_changed)
+          state
+
+        task ->
+          # Re-open the verifier only when a covered task returned to worker remediation or still awaits verify.
+          all_resolved =
+            Enum.all?(covers, fn key ->
+              case Map.get(state.tasks, key) do
+                nil -> false
+                t -> t.status in [:done, :failed]
+              end
+            end)
+
+          status = if all_resolved, do: :done, else: :ready
+          {:ok, updated} = Runs.update_task(task, %{status: status})
+          broadcast(state, :tasks_changed)
+          put_in(state.tasks[updated.key], updated)
+      end
+
+    if needs_backoff?, do: schedule_verify_backoff(state), else: state
+  end
+
+  defp schedule_verify_backoff(state) do
+    cancel_timer(Map.get(state, :verify_backoff_ref))
+    ms = Application.get_env(:apiary, :verify_backoff_ms, 1_000)
+
+    if ms > 0 do
+      ref = Process.send_after(self(), :dispatch_after_backoff, ms)
+      Map.put(state, :verify_backoff_ref, ref)
+    else
+      Map.put(state, :verify_backoff_ref, nil)
+    end
+  end
+
+  defp rearm_verifier(state) do
+    case Enum.find(
+           Map.values(state.tasks),
+           &(&1.assignee_key == "verifier" and &1.status == :done)
+         ) do
       nil ->
-        broadcast(state, :tasks_changed)
         state
 
       task ->
-        # Re-open the verifier only when a covered task returned to worker remediation or still awaits verify.
-        all_resolved =
-          Enum.all?(covers, fn key ->
-            case Map.get(state.tasks, key) do
-              nil -> false
-              t -> t.status in [:done, :failed]
-            end
-          end)
-
-        status = if all_resolved, do: :done, else: :ready
-        {:ok, updated} = Runs.update_task(task, %{status: status})
-        broadcast(state, :tasks_changed)
+        {:ok, updated} = Runs.update_task(task, %{status: :ready})
         put_in(state.tasks[updated.key], updated)
     end
   end
@@ -1102,7 +1390,8 @@ defmodule Apiary.Swarm.Conductor do
     if Map.get(state, :synthesizing, false) do
       state
     else
-      worker_tasks = Enum.reject(Map.values(state.tasks), &(&1.assignee_key == "verifier"))
+      all_tasks = Map.values(state.tasks)
+      worker_tasks = Enum.reject(all_tasks, &(&1.assignee_key == "verifier"))
       terminal = [:done, :failed, :blocked]
 
       cond do
@@ -1112,6 +1401,9 @@ defmodule Apiary.Swarm.Conductor do
           all_done? = Enum.all?(worker_tasks, &(&1.status == :done))
 
           cond do
+            Map.get(state, :summary_posted, false) and (all_done? or any_deliverable?) ->
+              finish(state, :complete, nil)
+
             (all_done? or any_deliverable?) and state.board == nil ->
               finish(state, :complete, nil)
 
@@ -1123,9 +1415,39 @@ defmodule Apiary.Swarm.Conductor do
               finish(state, :failed, "#{failed} task(s) could not be completed.")
           end
 
+        MapSet.size(state.active) == 0 and state.queue == [] and
+          Map.get(state, :verify_backoff_ref) == nil and
+          Budget.get(:max_concurrency) > 0 and
+          next_ready(state) == nil and
+            Enum.any?(all_tasks, &(&1.status in [:blocked, :failed, :pending, :ready])) ->
+          finish(state, :failed, deadlock_reason(all_tasks))
+
         true ->
           state
       end
+    end
+  end
+
+  defp deadlock_reason(tasks) do
+    blocked =
+      tasks
+      |> Enum.filter(&(&1.status in [:blocked, :failed]))
+      |> Enum.map(&"`#{&1.key}`")
+
+    waiting =
+      tasks
+      |> Enum.filter(&(&1.status in [:pending, :ready]))
+      |> Enum.map(&"`#{&1.key}`")
+
+    cond do
+      blocked != [] and waiting != [] ->
+        "Run deadlocked: #{Enum.join(waiting, ", ")} cannot proceed because #{Enum.join(blocked, ", ")} failed or blocked."
+
+      blocked != [] ->
+        "Run failed: #{Enum.join(blocked, ", ")} blocked with no deliverable."
+
+      true ->
+        "Run deadlocked: #{Enum.join(waiting, ", ")} have unsatisfiable dependencies."
     end
   end
 
@@ -1141,6 +1463,10 @@ defmodule Apiary.Swarm.Conductor do
           put_in(state.tasks[updated.key], updated)
       end
 
+    meta = Map.put(state.run.meta || %{}, "stage", "synthesizing")
+    {:ok, run} = Runs.update_run(state.run, %{meta: meta})
+    state = %{state | run: run}
+
     Runs.update_agent_by_key(state.run.id, "orchestra", %{
       status: :working,
       current_activity: "Synthesizing final deliverable"
@@ -1149,7 +1475,6 @@ defmodule Apiary.Swarm.Conductor do
     broadcast(state, :agents_changed)
     broadcast(state, {:run_status, %{status: :running, stage: :synthesizing}})
 
-    run = state.run
     tasks = Map.values(state.tasks)
 
     pinned_seqs =
@@ -1185,7 +1510,7 @@ defmodule Apiary.Swarm.Conductor do
         end
       end)
 
-    %{state | synthesizing: true, summary_ref: task.ref, last_activity: now()}
+    Map.merge(state, %{synthesizing: true, summary_ref: task.ref, last_activity: now()})
   end
 
   defp handle_summary_result(state, {:ok, body, usage}) do
@@ -1206,8 +1531,19 @@ defmodule Apiary.Swarm.Conductor do
 
   defp finalize_synthesis(state, body) do
     coordinator_post(state, %{kind: :summary, body: body, to: []})
-    Artifacts.write_report(state.run, body)
-    finish(%{state | synthesizing: false, summary_ref: nil}, :complete, nil)
+
+    try do
+      Artifacts.write_report(state.run, body)
+    rescue
+      e ->
+        Logger.warning("failed writing report.md for #{state.public_id}: #{Exception.message(e)}")
+    end
+
+    finish(
+      Map.merge(state, %{synthesizing: false, summary_ref: nil, summary_posted: true}),
+      :complete,
+      nil
+    )
   end
 
   defp fallback_report(state) do
@@ -1216,7 +1552,10 @@ defmodule Apiary.Swarm.Conductor do
   end
 
   defp extract_summary_markdown(text) when is_binary(text) do
-    trimmed = String.trim(text)
+    trimmed =
+      text
+      |> String.trim()
+      |> strip_outer_fence()
 
     if String.starts_with?(trimmed, "{") or String.starts_with?(trimmed, "```json") do
       parsed = Apiary.Swarm.Turn.parse(trimmed)
@@ -1234,37 +1573,119 @@ defmodule Apiary.Swarm.Conductor do
 
   defp extract_summary_markdown(_), do: ""
 
+  defp strip_outer_fence(text) do
+    case Regex.run(~r/\A```[a-zA-Z0-9_-]*\r?\n(.*?)\r?\n```\z/s, text) do
+      [_, inner] -> String.trim(inner)
+      _ -> text
+    end
+  end
+
   defp finish(%{status: status} = state, _new_status, _reason)
        when status in [:complete, :failed, :capped, :stopped],
        do: state
 
   defp finish(state, status, reason) do
-    Runs.set_status(state.run, status, %{error: reason})
-
-    if reason, do: post_system(state, reason, :status)
+    cancel_timer(Map.get(state, :stall_ref))
+    cancel_timer(Map.get(state, :verify_backoff_ref))
 
     Enum.each(state.agents, fn {key, _agent} ->
       Agent.cancel(state.public_id, key)
+    end)
+
+    cleaned_meta = Map.delete(state.run.meta || %{}, "stage")
+
+    if reason, do: post_system(state, reason, :status)
+
+    tasks =
+      if status != :complete do
+        Enum.reduce(Map.values(state.tasks), state.tasks, fn task, acc ->
+          if task.status == :running do
+            {:ok, updated} = Runs.update_task(task, %{status: :blocked})
+            Map.put(acc, updated.key, updated)
+          else
+            acc
+          end
+        end)
+      else
+        state.tasks
+      end
+
+    worker_tasks = Map.values(tasks)
+
+    Enum.each(state.agents, fn {key, agent} ->
+      own_tasks = Enum.filter(worker_tasks, &(&1.assignee_key == key))
+
+      {next_status, next_activity} =
+        cond do
+          key == "orchestra" ->
+            if status == :complete,
+              do: {:done, "Run complete"},
+              else: {agent_status(status), "Run ended"}
+
+          own_tasks != [] and Enum.all?(own_tasks, &(&1.status == :done)) ->
+            {:done, if(status == :complete, do: "Run complete", else: "Tasks verified")}
+
+          agent.role == :verifier and status == :complete ->
+            {:done, "Run complete"}
+
+          true ->
+            {agent_status(status), "Run ended"}
+        end
 
       Runs.update_agent_by_key(state.run.id, key, %{
-        status: agent_status(status),
-        current_activity: if(status == :complete, do: "Run complete", else: "Run ended")
+        status: next_status,
+        current_activity: next_activity
       })
     end)
 
-    Runs.update_agent_by_key(state.run.id, "orchestra", %{
-      status: if(status == :complete, do: :done, else: agent_status(status)),
-      current_activity: if(status == :complete, do: "Run complete", else: "Run ended")
-    })
+    run =
+      case Runs.set_status(state.run, status, %{error: reason, meta: cleaned_meta}) do
+        {:ok, updated_run} -> updated_run
+        _ -> state.run
+      end
 
+    broadcast(state, :tasks_changed)
     broadcast(state, :agents_changed)
     broadcast(state, {:run_status, %{status: status, error: reason}})
 
-    %{state | status: status}
+    reap_ref = schedule_reap(state, status)
+
+    Map.merge(state, %{
+      run: run,
+      tasks: tasks,
+      status: status,
+      synthesizing: false,
+      stall_ref: nil,
+      verify_backoff_ref: nil,
+      reap_ref: reap_ref
+    })
   end
+
+  defp schedule_reap(%{board: nil}, _status), do: nil
+
+  defp schedule_reap(_state, status) do
+    delay =
+      if status in [:failed, :capped, :stopped] do
+        0
+      else
+        Application.get_env(:apiary, :run_reap_ms, 300_000)
+      end
+
+    if is_integer(delay) and delay >= 0 do
+      ref = make_ref()
+      Process.send_after(self(), {:reap, ref}, delay)
+      ref
+    else
+      nil
+    end
+  end
+
+  defp cancel_timer(nil), do: :ok
+  defp cancel_timer(ref), do: Process.cancel_timer(ref)
 
   defp agent_status(:complete), do: :done
   defp agent_status(:stopped), do: :stopped
+  defp agent_status(:capped), do: :stopped
   defp agent_status(_), do: :failed
 
   # -- agents ----------------------------------------------------------------
@@ -1309,8 +1730,20 @@ defmodule Apiary.Swarm.Conductor do
   end
 
   defp color_for(key, state) do
-    index = :erlang.phash2({state.public_id, key}, length(@colors))
-    Enum.at(@colors, index)
+    used =
+      state.agents
+      |> Map.values()
+      |> Enum.map(& &1.color)
+      |> MapSet.new()
+
+    case Enum.find(@colors, &(not MapSet.member?(used, &1))) do
+      nil ->
+        index = :erlang.phash2({state.public_id, key}, length(@colors))
+        Enum.at(@colors, index)
+
+      color ->
+        color
+    end
   end
 
   defp role_for(%{agent: "verifier"}), do: :verifier

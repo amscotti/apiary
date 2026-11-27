@@ -36,6 +36,6 @@ defmodule Apiary.Swarm.RunSupervisor do
        agent_supervisor: Names.agent_supervisor(run.public_id)}
     ]
 
-    Supervisor.init(children, strategy: :one_for_all, max_restarts: 2, max_seconds: 30)
+    Supervisor.init(children, strategy: :rest_for_one, max_restarts: 2, max_seconds: 30)
   end
 end

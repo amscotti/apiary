@@ -6,6 +6,31 @@ defmodule Apiary.Swarm.Turn do
 
   @statuses ["in_progress", "done", "blocked"]
 
+  @type status :: :in_progress | :done | :blocked | nil
+  @type kind ::
+          :task
+          | :question
+          | :answer
+          | :proposal
+          | :critique
+          | :status
+          | :verify
+          | :summary
+
+  @type t :: %{
+          say: String.t(),
+          to: [String.t()],
+          kind: kind(),
+          task: String.t() | nil,
+          status: status(),
+          search: String.t() | nil,
+          searches: [String.t()],
+          verdicts: %{optional(String.t()) => String.t()},
+          verdict: String.t() | nil,
+          parsed: boolean()
+        }
+
+  @spec parse(String.t()) :: t()
   def parse(text) when is_binary(text) do
     case decode(text) do
       {:ok, map} ->
@@ -134,6 +159,7 @@ defmodule Apiary.Swarm.Turn do
   Best-effort preview of the `say` field while a JSON turn is still streaming.
   Users should watch prose, not escaped JSON.
   """
+  @spec preview_text(String.t()) :: String.t()
   def preview_text(text) when is_binary(text) do
     case :binary.match(text, "\"say\"") do
       {pos, _} ->
@@ -456,7 +482,20 @@ defmodule Apiary.Swarm.Turn do
   defp verdict(nil), do: nil
   defp verdict(value), do: normalize_verdict(value)
 
-  defp normalize_verdict(v) when is_binary(v), do: v |> String.downcase() |> String.trim()
+  defp normalize_verdict(true), do: "pass"
+  defp normalize_verdict(false), do: "fail"
+
+  defp normalize_verdict(v) when is_binary(v) do
+    clean = v |> String.downcase() |> String.trim()
+
+    cond do
+      clean == "pass" -> "pass"
+      String.starts_with?(clean, "pass") and not String.contains?(clean, "fail") -> "pass"
+      String.starts_with?(clean, "fail") -> "fail"
+      true -> clean
+    end
+  end
+
   defp normalize_verdict(_), do: "unknown"
 
   defp normalize_key(nil), do: nil

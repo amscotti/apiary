@@ -7,20 +7,25 @@ defmodule ApiaryWeb.SwarmLiveTest do
   alias Apiary.Repo
   alias Apiary.Runs.{Message, Run}
 
-  test "landing renders the composer", %{conn: conn} do
+  test "landing renders the composer with clean title", %{conn: conn} do
     {:ok, _view, html} = live(conn, ~p"/")
     assert html =~ "Give the swarm a job."
     assert html =~ "Describe the job."
+    assert page_title_text(html) == "Apiary"
   end
 
   test "starting a demo run patches to the run view", %{conn: conn} do
     {:ok, view, _html} = live(conn, ~p"/")
 
+    view |> element("#toggle-demo-btn") |> render_click()
+
     view
-    |> form("form[phx-submit='start']", %{prompt: "Test the swarm", demo: "false"})
+    |> form("form[phx-submit='start']", %{prompt: "Test the swarm"})
     |> render_submit()
 
-    assert_patch(view)
+    path = assert_patch(view)
+    public_id = Path.basename(path)
+    on_exit(fn -> Runs.stop_run(public_id) end)
   end
 
   test "run view renders existing board posts", %{conn: conn} do
@@ -199,5 +204,198 @@ defmodule ApiaryWeb.SwarmLiveTest do
 
     view |> element("#toggle-motion-btn") |> render_click()
     assert has_element?(view, "#swarm-root[data-motion='paused']")
+  end
+
+  test "switching runs unsubscribes from previous run topic and terminal runs stop ticking", %{
+    conn: conn
+  } do
+    {:ok, run1} =
+      %Run{}
+      |> Run.changeset(%{
+        public_id: "navrun01",
+        prompt: "First run",
+        model: "test",
+        status: :running
+      })
+      |> Repo.insert()
+
+    {:ok, run2} =
+      %Run{}
+      |> Run.changeset(%{
+        public_id: "navrun02",
+        prompt: "Second run",
+        model: "test",
+        status: :complete
+      })
+      |> Repo.insert()
+
+    {:ok, view, _html} = live(conn, ~p"/runs/#{run1.public_id}")
+
+    %{socket: %{assigns: assigns1}} = :sys.get_state(view.pid)
+    assert assigns1.subscribed_topic == Apiary.Board.topic(run1.public_id)
+    assert is_reference(assigns1.tick_ref)
+
+    send(view.pid, {:run_status, %{status: :complete}})
+    _ = :sys.get_state(view.pid)
+
+    %{socket: %{assigns: completed_assigns}} = :sys.get_state(view.pid)
+    assert completed_assigns.tick_ref == nil
+
+    render_patch(view, ~p"/runs/#{run2.public_id}")
+
+    %{socket: %{assigns: assigns2}} = :sys.get_state(view.pid)
+    assert assigns2.subscribed_topic == Apiary.Board.topic(run2.public_id)
+    assert assigns2.tick_ref == nil
+
+    # Broadcasting on run1 after patching away should not insert into run2's view.
+    Phoenix.PubSub.broadcast(
+      Apiary.PubSub,
+      Apiary.Board.topic(run1.public_id),
+      {:message,
+       %{
+         id: 999,
+         seq: 99,
+         sender_key: "scout",
+         sender_name: "Scout",
+         sender_role: :worker,
+         kind: :answer,
+         task_key: nil,
+         in_reply_to: nil,
+         recipients: [],
+         body: "stale run1 leak",
+         taint: :trusted,
+         tokens_in: 0,
+         tokens_out: 0,
+         meta: %{},
+         inserted_at: DateTime.utc_now()
+       }}
+    )
+
+    _ = :sys.get_state(view.pid)
+    refute render(view) =~ "stale run1 leak"
+  end
+
+  test "stopping a run shows explanation instead of crashing when submitting guidance", %{
+    conn: conn
+  } do
+    {:ok, run} =
+      %Run{}
+      |> Run.changeset(%{
+        public_id: "stopui01",
+        prompt: "Stop test",
+        model: "test",
+        status: :running
+      })
+      |> Repo.insert()
+
+    Process.flag(:trap_exit, true)
+    {:ok, view, _html} = live(conn, ~p"/runs/#{run.public_id}")
+
+    view |> element("#stop-run-btn") |> render_click()
+    assert has_element?(view, "#composer-input[disabled]")
+    assert has_element?(view, "#guidance-closed-note")
+
+    render_submit(view, "send", %{"body" => "still there?"})
+
+    assert Process.alive?(view.pid)
+    assert has_element?(view, "#guidance-error")
+    assert render(view) =~ "Start a new run"
+  end
+
+  test "over-long guidance preserves draft and renders error banner", %{conn: conn} do
+    {:ok, run} =
+      %Run{}
+      |> Run.changeset(%{
+        public_id: "longmsg1",
+        prompt: "Long message test",
+        model: "test",
+        status: :running
+      })
+      |> Repo.insert()
+
+    # Start a live Board.Server so Board.append evaluates Envelope.build body length limit
+    start_supervised!(
+      {Apiary.Board.Server, run: run, name: Apiary.Swarm.Names.board(run.public_id)}
+    )
+
+    {:ok, _human} =
+      Runs.create_agent(run.id, %{key: "you", name: "You", role: :human, model: "test"})
+      |> then(fn {:ok, agent} ->
+        Apiary.Board.register_agent(run.public_id, agent)
+        {:ok, agent}
+      end)
+
+    {:ok, view, _html} = live(conn, ~p"/runs/#{run.public_id}")
+
+    too_long = String.duplicate("x", 64_001)
+    view |> form("#steer-swarm-form", %{body: too_long}) |> render_submit()
+
+    assert has_element?(view, "#guidance-error")
+    %{socket: %{assigns: assigns}} = :sys.get_state(view.pid)
+    assert assigns.draft_text == too_long
+  end
+
+  test "RESEARCH chip is not truncated, reviews filter uses word boundaries, and empty failed run has no Report button",
+       %{conn: conn} do
+    {:ok, run} =
+      %Run{}
+      |> Run.changeset(%{
+        public_id: "uicheck1",
+        prompt: "UI checks",
+        model: "test",
+        status: :failed
+      })
+      |> Repo.insert()
+
+    {:ok, _scout} =
+      Runs.create_agent(run.id, %{
+        key: "scout",
+        name: "Scout",
+        role: :worker,
+        model: "test",
+        meta: %{"role_chip" => "RESEARCH"}
+      })
+
+    {:ok, _msg} =
+      %Message{}
+      |> Message.changeset(%{
+        run_id: run.id,
+        seq: 1,
+        sender_key: "scout",
+        sender_name: "Scout",
+        kind: :status,
+        body: "Reviewing capital allocation metrics today."
+      })
+      |> Repo.insert()
+
+    {:ok, view, html} = live(conn, ~p"/runs/#{run.public_id}")
+
+    assert html =~ "RESEARCH"
+    refute html =~ ">RESEARC<"
+    refute has_element?(view, "#header-report-btn")
+    refute has_element?(view, "#open-report-btn")
+
+    view |> element("#tab-reviews") |> render_click()
+    refute render(view) =~ "Reviewing capital allocation"
+  end
+
+  test "over-long prompt shows human-readable validation error", %{conn: conn} do
+    {:ok, view, _html} = live(conn, ~p"/")
+
+    view
+    |> form("#start-run-form", %{prompt: String.duplicate("a", 20_001)})
+    |> render_submit()
+
+    html = render(view)
+    assert html =~ "20000"
+    refute html =~ "%{count}"
+  end
+
+  defp page_title_text(html) do
+    html
+    |> LazyHTML.from_fragment()
+    |> LazyHTML.filter("title")
+    |> LazyHTML.text()
+    |> String.trim()
   end
 end

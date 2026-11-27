@@ -104,11 +104,24 @@ const InspectorDialog = {
 const KeyNav = {
   mounted() {
     this.handler = (e) => {
+      if (e.metaKey || e.ctrlKey || e.altKey) return
+
       const tag = (e.target.tagName || "").toLowerCase()
       if (["input", "textarea", "select"].includes(tag)) {
         if (e.key === "Escape") e.target.blur()
         return
       }
+
+      const shortcuts = document.getElementById("shortcuts")
+      const shortcutsOpen = shortcuts && shortcuts.classList.contains("flex")
+      if (e.key === "Escape" && shortcutsOpen) {
+        this.pushEvent("close_shortcuts", {})
+        return
+      }
+
+      const dialog = document.getElementById("inspector-dialog")
+      const dialogOpen = dialog && dialog.open
+
       if (e.key === "/") {
         const box = document.querySelector("#composer-input, #prompt-input")
         if (box) {
@@ -116,16 +129,15 @@ const KeyNav = {
           box.focus()
         }
       } else if (e.key === "j" || e.key === "k") {
-        const dialog = document.getElementById("inspector-dialog")
-        if (dialog && dialog.open) {
+        if (dialogOpen) {
           this.pushEvent("navigate_message", {direction: e.key === "j" ? "next" : "prev"})
         } else {
           this.pushEvent("navigate_message", {direction: "next"})
         }
       } else if (e.key === "m") {
-        this.pushEvent("toggle_motion", {})
+        if (!dialogOpen) this.pushEvent("toggle_motion", {})
       } else if (e.key === "?") {
-        this.pushEvent("shortcuts", {})
+        if (!dialogOpen) this.pushEvent("shortcuts", {})
       }
     }
     window.addEventListener("keydown", this.handler)
@@ -135,11 +147,28 @@ const KeyNav = {
   }
 }
 
+const LocalTime = {
+  mounted() { this.format() },
+  updated() { this.format() },
+  format() {
+    const raw = this.el.getAttribute("datetime")
+    if (!raw) return
+    const date = new Date(raw)
+    if (!Number.isNaN(date.getTime())) {
+      this.el.textContent = date.toLocaleTimeString([], {
+        hour: "2-digit",
+        minute: "2-digit",
+        second: "2-digit"
+      })
+    }
+  }
+}
+
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, AutoGrow, InspectorDialog, KeyNav},
+  hooks: {...colocatedHooks, AutoGrow, InspectorDialog, KeyNav, LocalTime},
 })
 
 // Show progress bar on live navigation and form submits

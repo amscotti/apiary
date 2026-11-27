@@ -15,6 +15,21 @@ defmodule Apiary.LLM.SSE do
     {Enum.reverse(events), %__MODULE__{buf: rest, data: data}}
   end
 
+  @doc "Flushes any trailing incomplete line or pending event when the HTTP stream ends."
+  def flush(%__MODULE__{buf: "", data: []}), do: {[], new()}
+
+  def flush(%__MODULE__{buf: buf, data: data}) do
+    {events, data} =
+      if buf == "" do
+        {[], data}
+      else
+        feed(buf, {[], data})
+      end
+
+    {events, _data} = do_feed("", {events, data})
+    {Enum.reverse(events), new()}
+  end
+
   defp split_lines(text) do
     parts = String.split(text, "\n")
 

@@ -47,8 +47,8 @@ defmodule Apiary.Search do
           |> Enum.join(" · ")
 
         """
-        [S#{i}] #{r.title} — #{meta} — #{r.url}
-        #{String.slice(r.summary || r.snippet || "", 0, 1_500)}
+        [S#{i}] #{sanitize_fence(r.title)} — #{sanitize_fence(meta)} — #{sanitize_fence(r.url)}
+        #{r.summary || r.snippet || "" |> String.slice(0, 1_500) |> sanitize_fence()}
         """
       end)
 
@@ -59,5 +59,13 @@ defmodule Apiary.Search do
     #{body}
     </search_results>
     """
+  end
+
+  defp sanitize_fence(nil), do: ""
+
+  defp sanitize_fence(text) do
+    text
+    |> to_string()
+    |> then(&Regex.replace(~r/<(\/?search_results)/i, &1, "&lt;\\1"))
   end
 end

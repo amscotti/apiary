@@ -16,7 +16,11 @@ config :logger, level: :warning
 config :phoenix, :plug_init_mode, :runtime
 
 config :apiary, :scripted, delay_ms: 0
+config :apiary, :llm, client: Apiary.LLM.Scripted, api_key: nil, base_url: "http://127.0.0.1:0"
 config :apiary, :search, provider: Apiary.Search.Stub
+config :apiary, :artifacts_root, Path.join(System.tmp_dir!(), "apiary_test_artifacts")
+config :apiary, :verify_backoff_ms, 50
+config :apiary, :run_reap_ms, 60_000
 
 config :phoenix_live_view, enable_expensive_runtime_checks: true
 config :phoenix, sort_verified_routes_query_params: true

@@ -6,6 +6,8 @@ defmodule ApiaryWeb.SwarmLive do
   alias Apiary.{Artifacts, Board, Runs}
   alias Apiary.Swarm.Budget
 
+  @terminal_statuses [:complete, :failed, :capped, :stopped]
+
   @impl true
   def mount(_params, _session, socket) do
     {:ok,
@@ -20,6 +22,11 @@ defmodule ApiaryWeb.SwarmLive do
      |> assign(:inspector, nil)
      |> assign(:motion_paused, false)
      |> assign(:synthesizing, false)
+     |> assign(:board_alive, false)
+     |> assign(:guidance_error, nil)
+     |> assign(:inspected_report_body, nil)
+     |> assign(:subscribed_topic, nil)
+     |> assign(:tick_ref, nil)
      |> assign(:messages_by_seq, %{})
      |> assign(:show_shortcuts, false)
      |> assign(:now, DateTime.utc_now())
@@ -27,20 +34,24 @@ defmodule ApiaryWeb.SwarmLive do
      |> assign(:runs, Runs.list_runs(20))
      |> assign(:artifacts, [])
      |> assign(:phase, :landing)
-     |> assign(:page_title, "Apiary")}
+     |> assign(:page_title, nil)}
   end
 
   @impl true
   def handle_params(%{"id" => id}, _uri, socket) when is_binary(id) do
     case Runs.get_run_by_public_id(id) do
       nil ->
-        {:noreply, push_navigate(socket, to: ~p"/")}
+        {:noreply,
+         socket
+         |> sync_subscription(nil)
+         |> cancel_tick()
+         |> push_navigate(to: ~p"/")}
 
       run ->
-        if connected?(socket) do
-          Phoenix.PubSub.subscribe(Apiary.PubSub, Board.topic(run.public_id))
-          Process.send_after(self(), :tick, 1_000)
-        end
+        socket =
+          socket
+          |> sync_subscription(Board.topic(run.public_id))
+          |> sync_tick(run.status)
 
         payloads = Board.load_payloads(run.id, 200)
         agents = Runs.list_agents(run.id)
@@ -53,17 +64,13 @@ defmodule ApiaryWeb.SwarmLive do
 
         synthesizing? =
           run.status == :running and
-            Enum.any?(agents, fn a ->
-              a.key == "orchestra" and
-                String.contains?(to_string(a.current_activity), "Synthesizing")
-            end)
+            (get_in(run.meta || %{}, ["stage"]) == "synthesizing" or
+               Enum.any?(agents, fn a ->
+                 a.key == "orchestra" and
+                   String.contains?(to_string(a.current_activity), "Synthesizing")
+               end))
 
-        artifacts =
-          if run.status in [:complete, :failed, :capped, :stopped] do
-            Artifacts.ensure!(run)
-          else
-            Artifacts.list(run)
-          end
+        artifacts = Artifacts.list(run)
 
         socket =
           assign(socket,
@@ -72,6 +79,9 @@ defmodule ApiaryWeb.SwarmLive do
             run: run,
             run_status: run.status,
             synthesizing: synthesizing?,
+            board_alive: Board.alive?(run.public_id),
+            guidance_error: nil,
+            inspected_report_body: nil,
             agents: agents,
             roster: roster,
             tasks: tasks,
@@ -99,12 +109,18 @@ defmodule ApiaryWeb.SwarmLive do
 
   def handle_params(_params, _uri, socket) do
     {:noreply,
-     assign(socket,
+     socket
+     |> sync_subscription(nil)
+     |> cancel_tick()
+     |> assign(
        phase: :landing,
-       page_title: "Apiary",
+       page_title: nil,
        run: nil,
        inspector: nil,
+       inspected_report_body: nil,
        synthesizing: false,
+       board_alive: false,
+       guidance_error: nil,
        runs: Runs.list_runs(20),
        show_shortcuts: false
      )}
@@ -126,10 +142,11 @@ defmodule ApiaryWeb.SwarmLive do
           {:noreply, push_patch(socket, to: ~p"/runs/#{run.public_id}")}
 
         {:error, %Ecto.Changeset{} = changeset} ->
-          {:noreply, assign(socket, :error, "Could not start: #{inspect(changeset.errors)}")}
+          {:noreply,
+           assign(socket, :error, "Could not start: #{format_changeset_errors(changeset)}")}
 
         {:error, reason} ->
-          {:noreply, assign(socket, :error, "Could not start: #{inspect(reason)}")}
+          {:noreply, assign(socket, :error, "Could not start: #{format_error(reason)}")}
       end
     end
   end
@@ -149,7 +166,7 @@ defmodule ApiaryWeb.SwarmLive do
 
   def handle_event("stop", _params, socket) do
     Runs.stop_run(socket.assigns.run)
-    {:noreply, assign(socket, run_status: :stopped, synthesizing: false)}
+    {:noreply, assign(socket, run_status: :stopped, synthesizing: false, board_alive: false)}
   end
 
   def handle_event("toggle_motion", _params, socket) do
@@ -168,8 +185,12 @@ defmodule ApiaryWeb.SwarmLive do
 
   def handle_event("select_message", %{"seq" => seq}, socket) do
     case Integer.parse(to_string(seq)) do
-      {num, ""} -> {:noreply, assign(socket, :inspector, {:message, num})}
-      _ -> {:noreply, socket}
+      {num, ""} ->
+        socket = ensure_message_loaded(socket, num)
+        {:noreply, assign(socket, :inspector, {:message, num})}
+
+      _ ->
+        {:noreply, socket}
     end
   end
 
@@ -180,7 +201,8 @@ defmodule ApiaryWeb.SwarmLive do
         art -> art.name
       end
 
-    {:noreply, assign(socket, :inspector, {:report, name})}
+    body = load_report_body(socket.assigns.run, name, socket.assigns.messages_by_seq)
+    {:noreply, assign(socket, inspector: {:report, name}, inspected_report_body: body)}
   end
 
   def handle_event("close_inspector", _params, socket) do
@@ -268,22 +290,56 @@ defmodule ApiaryWeb.SwarmLive do
   end
 
   def handle_event("send", %{"body" => body}, socket) do
-    body = String.trim(body)
+    trimmed = String.trim(body)
+    run = socket.assigns[:run]
 
-    if body == "" do
-      {:noreply, socket}
-    else
-      Board.append(socket.assigns.run.public_id, "you", %{
-        kind: :question,
-        body: body,
-        to: Apiary.Board.Mentions.parse(body)
-      })
+    cond do
+      trimmed == "" ->
+        {:noreply, socket}
 
-      {:noreply,
-       assign(socket,
-         draft_text: "",
-         steer_form: to_form(%{"body" => ""})
-       )}
+      is_nil(run) or socket.assigns.run_status in [:stopped, :failed, :capped] ->
+        {:noreply,
+         assign(socket,
+           draft_text: body,
+           steer_form: to_form(%{"body" => body}),
+           board_alive: false,
+           guidance_error:
+             "This run has ended and its board is closed. Start a new run to continue."
+         )}
+
+      true ->
+        case Board.append(run.public_id, "you", %{
+               kind: :question,
+               body: trimmed,
+               to: Apiary.Board.Mentions.parse(trimmed)
+             }) do
+          {:ok, _payload} ->
+            {:noreply,
+             assign(socket,
+               draft_text: "",
+               steer_form: to_form(%{"body" => ""}),
+               guidance_error: nil,
+               board_alive: true
+             )}
+
+          {:error, :no_board} ->
+            {:noreply,
+             assign(socket,
+               draft_text: body,
+               steer_form: to_form(%{"body" => body}),
+               board_alive: false,
+               guidance_error:
+                 "This run's board is closed. Start a new run to send further guidance."
+             )}
+
+          {:error, reason} ->
+            {:noreply,
+             assign(socket,
+               draft_text: body,
+               steer_form: to_form(%{"body" => body}),
+               guidance_error: format_board_error(reason)
+             )}
+        end
     end
   end
 
@@ -381,23 +437,21 @@ defmodule ApiaryWeb.SwarmLive do
 
     synthesizing =
       cond do
-        status in [:complete, :failed, :capped, :stopped] -> false
+        status in @terminal_statuses -> false
         payload[:stage] == :synthesizing -> true
+        get_in(run.meta || %{}, ["stage"]) == "synthesizing" -> true
         true -> socket.assigns.synthesizing
       end
 
-    artifacts =
-      if status in [:complete, :failed, :capped, :stopped] do
-        Artifacts.ensure!(run)
-      else
-        Artifacts.list(run)
-      end
+    artifacts = Artifacts.list(run)
 
     socket =
-      assign(socket,
+      socket
+      |> assign(
         run: run,
         run_status: status,
         synthesizing: synthesizing,
+        board_alive: Board.alive?(run.public_id),
         tasks: tasks,
         goal: payload[:goal] || socket.assigns.goal,
         done_looks_like: payload[:done_looks_like] || socket.assigns.done_looks_like,
@@ -408,6 +462,7 @@ defmodule ApiaryWeb.SwarmLive do
           messages: max(run.message_count, map_size(socket.assigns.messages_by_seq))
         }
       )
+      |> sync_tick(status)
 
     socket =
       if payload[:title] do
@@ -436,40 +491,100 @@ defmodule ApiaryWeb.SwarmLive do
 
   def handle_info(:tick, socket) do
     socket =
-      case socket.assigns[:run] do
-        nil ->
-          socket
-
-        run ->
+      case {socket.assigns.phase, socket.assigns[:run]} do
+        {:run, %{} = run} ->
           fresh = Runs.get_run_by_public_id(run.public_id) || run
 
-          assign(socket,
+          socket
+          |> assign(
             run: fresh,
             run_status: fresh.status,
+            now: DateTime.utc_now(),
             stats: %{
               tokens_in: fresh.tokens_in,
               tokens_out: fresh.tokens_out,
               messages: max(fresh.message_count, map_size(socket.assigns.messages_by_seq))
             }
           )
+          |> sync_tick(fresh.status)
+
+        _ ->
+          cancel_tick(socket)
       end
 
-    if socket.assigns.phase == :run do
-      Process.send_after(self(), :tick, 1_000)
-    end
-
-    {:noreply, assign(socket, :now, DateTime.utc_now())}
+    {:noreply, socket}
   end
 
   def handle_info(_msg, socket), do: {:noreply, socket}
 
   # -- Helpers ---------------------------------------------------------------
 
+  defp sync_subscription(socket, topic) do
+    if connected?(socket) do
+      previous = socket.assigns[:subscribed_topic]
+
+      if previous && previous != topic do
+        Phoenix.PubSub.unsubscribe(Apiary.PubSub, previous)
+      end
+
+      if topic && previous != topic do
+        Phoenix.PubSub.subscribe(Apiary.PubSub, topic)
+      end
+
+      assign(socket, :subscribed_topic, topic)
+    else
+      assign(socket, :subscribed_topic, nil)
+    end
+  end
+
+  defp cancel_tick(socket) do
+    if ref = socket.assigns[:tick_ref] do
+      Process.cancel_timer(ref)
+    end
+
+    assign(socket, :tick_ref, nil)
+  end
+
+  defp sync_tick(socket, status) do
+    socket = cancel_tick(socket)
+
+    if connected?(socket) and status not in @terminal_statuses do
+      ref = Process.send_after(self(), :tick, 1_000)
+      assign(socket, :tick_ref, ref)
+    else
+      socket
+    end
+  end
+
+  defp ensure_message_loaded(socket, seq) do
+    if Map.has_key?(socket.assigns.messages_by_seq, seq) do
+      socket
+    else
+      case socket.assigns[:run] do
+        %{id: run_id} ->
+          case Board.get_payload(run_id, seq) do
+            nil -> socket
+            payload -> update(socket, :messages_by_seq, &Map.put(&1, seq, payload))
+          end
+
+        _ ->
+          socket
+      end
+    end
+  end
+
   defp trim_index(map) when map_size(map) <= 220, do: map
 
   defp trim_index(map) do
-    min = map |> Map.keys() |> Enum.min()
-    Map.delete(map, min)
+    evict =
+      map
+      |> Enum.reject(fn {_seq, msg} -> msg.kind == :summary end)
+      |> Enum.min_by(fn {seq, _msg} -> seq end, fn -> nil end)
+
+    case evict do
+      {seq, _msg} -> Map.delete(map, seq)
+      nil -> map |> Map.keys() |> Enum.min() |> then(&Map.delete(map, &1))
+    end
   end
 
   defp roster_entry(agent) do
@@ -499,7 +614,10 @@ defmodule ApiaryWeb.SwarmLive do
   defp matches_filter?(message, :reviews) do
     message.kind in [:verify, :critique, :question] or
       (message.kind == :status and
-         String.contains?(to_string(message.body), ["fail", "Fail", "cap", "stall", "caveat"]))
+         Regex.match?(
+           ~r/\b(fail|failed|cap|capped|stall|stalled|caveat|caveats|blocked|stopped)\b/i,
+           to_string(message.body)
+         ))
   end
 
   defp update_roster_activity(socket, payload) do
@@ -596,9 +714,54 @@ defmodule ApiaryWeb.SwarmLive do
     |> Map.values()
     |> Enum.sort_by(& &1.seq, :desc)
     |> Enum.find(fn m ->
-      m.kind == :summary and not String.starts_with?(to_string(m.body), "Run complete. Tasks:")
+      m.kind == :summary and m.sender_key == "orchestra" and
+        not String.starts_with?(to_string(m.body), "Run complete. Tasks:")
     end)
   end
+
+  defp load_report_body(nil, _name, messages_by_seq) do
+    case latest_summary_message(messages_by_seq) do
+      nil -> "_No final report generated yet._"
+      msg -> msg.body
+    end
+  end
+
+  defp load_report_body(run, name, messages_by_seq) do
+    case Artifacts.read(run, name) do
+      {:ok, content} when content != "" ->
+        content
+
+      _ ->
+        case latest_summary_message(messages_by_seq) do
+          nil -> Artifacts.draft_report(run) || "_No final report generated yet._"
+          msg -> msg.body
+        end
+    end
+  end
+
+  defp format_changeset_errors(%Ecto.Changeset{} = changeset) do
+    changeset
+    |> Ecto.Changeset.traverse_errors(fn {msg, opts} ->
+      Regex.replace(~r"%{(\w+)}", msg, fn _, key ->
+        opts |> Keyword.get(String.to_existing_atom(key), key) |> to_string()
+      end)
+    end)
+    |> Enum.map_join("; ", fn {field, errs} -> "#{field} #{Enum.join(errs, ", ")}" end)
+  end
+
+  defp format_error(:empty_prompt), do: "give the swarm a prompt."
+  defp format_error(reason) when is_atom(reason), do: Atom.to_string(reason)
+  defp format_error(other), do: inspect(other)
+
+  defp format_board_error(:body_too_long),
+    do: "Message is too long (maximum is 64,000 characters)."
+
+  defp format_board_error(:empty_body), do: "Message cannot be empty."
+
+  defp format_board_error({:disallowed_kind, kind, _role}),
+    do: "Message kind #{kind} is not allowed here."
+
+  defp format_board_error(_), do: "Could not deliver message to the board."
 
   defp latest_finding_message(messages_by_seq) do
     messages_by_seq
@@ -719,11 +882,11 @@ defmodule ApiaryWeb.SwarmLive do
         <div class="flex items-center gap-2 text-[13px] font-medium tracking-tight text-ink-2">
           <span class="text-accent-text">◈</span>
           apiary
-          <span class="rounded border border-line px-1.5 py-px font-mono text-[10px] text-ink-4">
+          <span class="rounded border border-line px-1.5 py-px font-mono text-xs text-ink-4">
             Observatory
           </span>
         </div>
-        <div class="flex items-center gap-3 text-[11px] text-ink-4">
+        <div class="flex items-center gap-3 text-xs text-ink-4">
           <span class="hidden sm:inline">4-stage multi-agent telemetry &amp; synthesis</span>
           <span class="inline-flex items-center gap-1.5 rounded-full border border-line bg-surface-2 px-2.5 py-0.5 font-mono text-ink-3">
             <span class="size-1.5 rounded-full bg-done" />
@@ -742,7 +905,7 @@ defmodule ApiaryWeb.SwarmLive do
               Watch how agents coordinate, search, verify, and converge to a final report without drowning in raw token logs.
             </p>
 
-            <div class="mt-5 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-line bg-surface-1/90 px-3 py-1.5 text-[11px] text-ink-3">
+            <div class="mt-5 inline-flex flex-wrap items-center justify-center gap-1.5 rounded-full border border-line bg-surface-1/90 px-3 py-1.5 text-xs text-ink-3">
               <span class="font-medium text-accent-text">Stage 1 Plan</span>
               <span class="text-ink-4">→</span>
               <span class="font-medium text-working">Stage 2 Research</span>
@@ -760,6 +923,7 @@ defmodule ApiaryWeb.SwarmLive do
                 type="textarea"
                 id="prompt-input"
                 rows="3"
+                maxlength="20000"
                 phx-hook="AutoGrow"
                 wrapper_class="w-full"
                 class="block w-full resize-none bg-transparent px-4 pt-4 pb-2 text-[15px] leading-6 text-ink placeholder:text-ink-4 focus:outline-none"
@@ -767,7 +931,7 @@ defmodule ApiaryWeb.SwarmLive do
               />
 
               <div class="flex h-11 items-center gap-2 border-t border-line px-3">
-                <span class="inline-flex h-7 items-center gap-1.5 rounded-md bg-white/[.04] px-2 text-[11px] text-ink-3">
+                <span class="inline-flex h-7 items-center gap-1.5 rounded-md bg-white/[.04] px-2 text-xs text-ink-3">
                   <span class="flex -space-x-1">
                     <span class="size-3 rounded-full bg-[#3B4C7A] ring-1 ring-surface-2"></span>
                     <span class="size-3 rounded-full bg-[#5A3B7A] ring-1 ring-surface-2"></span>
@@ -783,7 +947,7 @@ defmodule ApiaryWeb.SwarmLive do
                   phx-click="toggle_demo"
                   aria-pressed={@demo}
                   class={[
-                    "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-[11px] transition-colors",
+                    "inline-flex h-7 items-center gap-1.5 rounded-md px-2 text-xs transition-colors",
                     if(@demo,
                       do: "bg-accent/20 text-accent-text",
                       else: "text-ink-3 hover:bg-white/5 hover:text-ink"
@@ -797,7 +961,8 @@ defmodule ApiaryWeb.SwarmLive do
                 <button
                   id="start-swarm-btn"
                   type="submit"
-                  class="ml-auto inline-flex h-7 items-center gap-1.5 rounded-full bg-accent px-3 text-[12px] font-medium text-white transition-colors hover:bg-accent-hover active:scale-[.98]"
+                  phx-disable-with="Launching…"
+                  class="ml-auto inline-flex h-7 items-center gap-1.5 rounded-full bg-accent px-3 text-xs font-medium text-white transition-colors hover:bg-accent-hover active:scale-[.98]"
                   aria-label="Start the swarm"
                 >
                   Launch <.icon name="hero-arrow-right" class="size-3.5" />
@@ -807,12 +972,12 @@ defmodule ApiaryWeb.SwarmLive do
 
             <p
               :if={@error}
-              class="mt-3 rounded-lg border border-failed/30 bg-failed/[.06] px-3 py-2 text-[12px] text-failed"
+              class="mt-3 rounded-lg border border-failed/30 bg-failed/[.06] px-3 py-2 text-xs text-failed"
             >
               {@error}
             </p>
 
-            <p class="mt-3 text-center text-[11px] text-ink-4">⌘↵ to launch · ⇧↵ for a new line</p>
+            <p class="mt-3 text-center text-xs text-ink-4">⌘↵ to launch · ⇧↵ for a new line</p>
           </.form>
 
           <div class="mt-7 grid gap-2 sm:grid-cols-3">
@@ -824,16 +989,16 @@ defmodule ApiaryWeb.SwarmLive do
               class="rounded-xl border border-line bg-surface-1/80 px-3.5 py-2.5 text-left text-[12px] text-ink-3 transition-colors hover:border-line-strong hover:bg-surface-2 hover:text-ink"
             >
               <span class="block font-medium text-ink-2">{label}</span>
-              <span class="mt-0.5 block truncate text-[11px] text-ink-4">{text}</span>
+              <span class="mt-0.5 block truncate text-xs text-ink-4">{text}</span>
             </button>
           </div>
 
           <div :if={@runs != []} class="mt-9">
             <div class="flex items-center justify-between px-1">
-              <p class="text-[10.5px] font-semibold uppercase tracking-[.08em] text-ink-4">
+              <p class="text-xs font-semibold uppercase tracking-[.08em] text-ink-4">
                 Recent Runs
               </p>
-              <p class="font-mono text-[11px] text-ink-4">{length(@runs)} tracked</p>
+              <p class="font-mono text-xs text-ink-4">{length(@runs)} tracked</p>
             </div>
             <div class="mt-2 space-y-2">
               <.run_history_row :for={run <- @runs} run={run} />
@@ -871,6 +1036,10 @@ defmodule ApiaryWeb.SwarmLive do
     narrative = stage_narrative(stage, worker_tasks, assigns.roster, assigns.run)
     {pill_label, pill_class} = status_pill(assigns.run_status, assigns.synthesizing)
 
+    composer_active? =
+      assigns.run_status in [:planning, :running, :complete] and
+        (assigns.run_status in [:planning, :running] or assigns.board_alive)
+
     assigns =
       assign(assigns,
         stage: stage,
@@ -885,7 +1054,8 @@ defmodule ApiaryWeb.SwarmLive do
         latest_finding: finding_msg,
         narrative: narrative,
         pill_label: pill_label,
-        pill_class: pill_class
+        pill_class: pill_class,
+        composer_active?: composer_active?
       )
 
     ~H"""
@@ -910,14 +1080,14 @@ defmodule ApiaryWeb.SwarmLive do
               {@run.title || @run.public_id}
             </span>
             <span class={[
-              "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-[10.5px] font-medium",
+              "inline-flex shrink-0 items-center gap-1.5 rounded-full px-2 py-0.5 text-xs font-medium",
               @pill_class
             ]}>
               <span class={["size-1.5 rounded-full", status_dot_class(@run_status)]}></span>
               {@pill_label}
             </span>
           </div>
-          <p class="truncate font-mono text-[10.5px] text-ink-4">
+          <p class="truncate font-mono text-xs text-ink-4">
             {@run.public_id} · {@run.model}
           </p>
         </div>
@@ -926,7 +1096,7 @@ defmodule ApiaryWeb.SwarmLive do
 
         <%!-- Compact Datadog-style KPI Pills --%>
         <div class="ml-auto flex items-center gap-2">
-          <div class="hidden items-center gap-2 rounded-lg border border-line bg-surface-2 px-2.5 py-1 font-mono text-[11px] text-ink-3 xl:flex">
+          <div class="hidden items-center gap-2 rounded-lg border border-line bg-surface-2 px-2.5 py-1 font-mono text-xs text-ink-3 xl:flex">
             <span>Tasks {@resolved_count}/{@worker_total}</span>
             <span class="text-line-strong">|</span>
             <span>Searches {@total_searches}</span>
@@ -935,11 +1105,11 @@ defmodule ApiaryWeb.SwarmLive do
             <span class="text-line-strong">|</span>
             <span>{budget_badge(total_tokens(@stats))}</span>
             <span class="text-line-strong">|</span>
-            <span>{elapsed(@run.inserted_at, @now)}</span>
+            <span>{elapsed(@run.inserted_at, @run.completed_at || @now)}</span>
           </div>
 
-          <span class="rounded-lg border border-line bg-surface-2 px-2 py-1 font-mono text-[10.5px] text-ink-3 xl:hidden">
-            {@stats.messages} sig · {elapsed(@run.inserted_at, @now)}
+          <span class="rounded-lg border border-line bg-surface-2 px-2 py-1 font-mono text-xs text-ink-3 xl:hidden">
+            {@stats.messages} sig · {elapsed(@run.inserted_at, @run.completed_at || @now)}
           </span>
 
           <button
@@ -953,7 +1123,7 @@ defmodule ApiaryWeb.SwarmLive do
                 else: "Pause constellation motion"
               )
             }
-            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-2.5 text-[11px] text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
+            class="inline-flex h-8 items-center gap-1.5 rounded-lg border border-line bg-surface-2 px-2.5 text-xs text-ink-2 transition-colors hover:border-line-strong hover:text-ink"
           >
             <.icon
               name={if(@motion_paused, do: "hero-play", else: "hero-pause")}
@@ -965,11 +1135,11 @@ defmodule ApiaryWeb.SwarmLive do
           </button>
 
           <button
-            :if={@summary_message || @artifacts != []}
+            :if={@summary_message || Enum.any?(@artifacts, &(&1.name == "report.md"))}
             id="header-report-btn"
             type="button"
             phx-click="open_report"
-            class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-[11.5px] font-medium text-white transition-colors hover:bg-accent-hover"
+            class="inline-flex h-8 items-center gap-1.5 rounded-lg bg-accent px-2.5 text-xs font-medium text-white transition-colors hover:bg-accent-hover"
           >
             <.icon name="hero-document-text" class="size-3.5" />
             <span class="hidden sm:inline">Report</span>
@@ -980,7 +1150,7 @@ defmodule ApiaryWeb.SwarmLive do
             id="stop-run-btn"
             type="button"
             phx-click="stop"
-            class="inline-flex h-8 items-center gap-1 rounded-lg border border-failed/30 bg-failed/10 px-2.5 text-[11.5px] font-medium text-failed transition-colors hover:bg-failed/20"
+            class="inline-flex h-8 items-center gap-1 rounded-lg border border-failed/30 bg-failed/10 px-2.5 text-xs font-medium text-failed transition-colors hover:bg-failed/20"
           >
             <.icon name="hero-stop" class="size-3.5" />
             <span class="hidden sm:inline">Stop</span>
@@ -989,7 +1159,7 @@ defmodule ApiaryWeb.SwarmLive do
           <button
             type="button"
             phx-click="shortcuts"
-            class="grid size-8 place-items-center rounded-lg border border-line bg-surface-2 font-mono text-[11px] text-ink-3 transition-colors hover:border-line-strong hover:text-ink"
+            class="grid size-8 place-items-center rounded-lg border border-line bg-surface-2 font-mono text-xs text-ink-3 transition-colors hover:border-line-strong hover:text-ink"
             title="Keyboard shortcuts"
           >
             ?
@@ -1044,13 +1214,15 @@ defmodule ApiaryWeb.SwarmLive do
                   {"Reviews", "reviews", :reviews}
                 ]
               }
+              id={"tab-#{value}"}
               type="button"
               role="tab"
               aria-selected={to_string(@filter == atom)}
+              aria-controls="signal-tape"
               phx-click="filter"
               phx-value-filter={value}
               class={[
-                "h-8 rounded-md px-2.5 text-[11.5px] font-medium transition-colors",
+                "h-8 rounded-md px-2.5 text-xs font-medium transition-colors",
                 if(@filter == atom,
                   do: "text-ink",
                   else: "text-ink-3 hover:text-ink-2"
@@ -1060,14 +1232,20 @@ defmodule ApiaryWeb.SwarmLive do
               {label}
             </button>
 
-            <span class="ml-auto font-mono text-[10px] text-ink-4">click row to inspect</span>
+            <span class="ml-auto font-mono text-xs text-ink-4">inspect</span>
           </div>
 
           <%!-- Compact 1-Line Signal Tape (Zero Inline Prose) --%>
-          <div id="signal-tape" phx-update="stream" class="min-h-0 flex-1 overflow-y-auto">
+          <div
+            id="signal-tape"
+            role="tabpanel"
+            aria-labelledby={"tab-#{@filter}"}
+            phx-update="stream"
+            class="min-h-0 flex-1 overflow-y-auto"
+          >
             <div
               id="signal-tape-empty"
-              class="hidden only:flex h-full items-center justify-center px-6 py-10 text-center text-[12px] text-ink-4"
+              class="hidden only:flex h-full items-center justify-center px-6 py-10 text-center text-xs text-ink-4"
             >
               No matching signals yet. Agents will appear here as they coordinate.
             </div>
@@ -1082,6 +1260,20 @@ defmodule ApiaryWeb.SwarmLive do
 
           <%!-- Compact Guidance Input --%>
           <div class="shrink-0 border-t border-line bg-surface-1 px-3.5 py-3">
+            <p
+              :if={@guidance_error}
+              id="guidance-error"
+              class="mb-2 rounded-lg border border-failed/30 bg-failed/[.08] px-2.5 py-1.5 text-xs text-failed"
+            >
+              {@guidance_error}
+            </p>
+            <p
+              :if={!@composer_active? and is_nil(@guidance_error)}
+              id="guidance-closed-note"
+              class="mb-2 rounded-lg border border-line bg-surface-2 px-2.5 py-1.5 text-xs text-ink-3"
+            >
+              This run is closed. Start a new run to continue coordinating.
+            </p>
             <.form
               for={@steer_form}
               id="steer-swarm-form"
@@ -1093,15 +1285,23 @@ defmodule ApiaryWeb.SwarmLive do
                 type="textarea"
                 id="composer-input"
                 rows="1"
+                maxlength="64000"
+                disabled={not @composer_active?}
                 phx-hook="AutoGrow"
                 wrapper_class="min-w-0 flex-1"
-                class="max-h-28 min-h-9 w-full resize-none rounded-xl border border-line bg-surface-2 px-3 py-2 text-[12.5px] leading-5 text-ink placeholder:text-ink-4 focus:border-line-strong focus:outline-none"
-                placeholder="Steer the swarm or @mention an agent…"
+                class="max-h-28 min-h-9 w-full resize-none rounded-xl border border-line bg-surface-2 px-3 py-2 text-[12.5px] leading-5 text-ink placeholder:text-ink-4 focus:border-line-strong focus:outline-none disabled:cursor-not-allowed disabled:opacity-50"
+                placeholder={
+                  if(@composer_active?,
+                    do: "Steer the swarm or @mention an agent…",
+                    else: "Board closed — start a new run"
+                  )
+                }
               />
               <button
                 id="send-guidance-btn"
                 type="submit"
-                class="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-white transition-colors hover:bg-accent-hover disabled:opacity-40"
+                disabled={not @composer_active?}
+                class="grid size-9 shrink-0 place-items-center rounded-full bg-accent text-white transition-colors hover:bg-accent-hover disabled:cursor-not-allowed disabled:opacity-40"
                 aria-label="Send guidance"
               >
                 <.icon name="hero-arrow-up" class="size-4" />
@@ -1117,6 +1317,7 @@ defmodule ApiaryWeb.SwarmLive do
         agents={@agents}
         tasks={@tasks}
         artifacts={@artifacts}
+        report_body={@inspected_report_body}
         run={@run}
       />
     </div>

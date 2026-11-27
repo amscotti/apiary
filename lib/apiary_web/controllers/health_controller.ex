@@ -2,6 +2,7 @@ defmodule ApiaryWeb.HealthController do
   use ApiaryWeb, :controller
 
   def show(conn, _params) do
-    json(conn, %{ok: true, version: "0.1.0"})
+    version = Application.spec(:apiary, :vsn) |> to_string()
+    json(conn, %{ok: true, version: version})
   end
 end

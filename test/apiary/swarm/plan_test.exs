@@ -151,4 +151,59 @@ defmodule Apiary.Swarm.PlanTest do
     assert verify.owns == ["verdict", "evidence check"]
     assert verify.depends_on == ["research"]
   end
+
+  test "rejects self-dependencies and cyclic task graphs" do
+    self_json =
+      plan_json(%{
+        "tasks" => [
+          %{"key" => "alpha", "agent" => "@scout", "title" => "A", "depends_on" => ["alpha"]}
+        ]
+      })
+
+    assert {:error, reasons} = Plan.parse(self_json, 6)
+    assert Enum.any?(reasons, &String.contains?(&1, "itself"))
+
+    cycle_json =
+      plan_json(%{
+        "tasks" => [
+          %{"key" => "alpha", "agent" => "@scout", "title" => "A", "depends_on" => ["beta"]},
+          %{"key" => "beta", "agent" => "@maker", "title" => "B", "depends_on" => ["alpha"]}
+        ]
+      })
+
+    assert {:error, cycle_reasons} = Plan.parse(cycle_json, 6)
+    assert Enum.any?(cycle_reasons, &String.contains?(&1, "cycle"))
+  end
+
+  test "deduplicates verifier key if worker takes verify and strips reserved agent handles" do
+    json =
+      plan_json(%{
+        "tasks" => [
+          %{"key" => "draft", "agent" => "@you", "title" => "Draft"},
+          %{
+            "key" => "verify",
+            "agent" => "@orchestra",
+            "title" => "Check",
+            "depends_on" => "draft"
+          }
+        ]
+      })
+
+    assert {:ok, plan, verify} = Plan.parse(json, 6)
+    assert Enum.map(plan.tasks, & &1.agent) == ["draft", "verify"]
+    refute "you" in Enum.map(plan.tasks, & &1.agent)
+    refute "orchestra" in Enum.map(plan.tasks, & &1.agent)
+    assert verify.key == "verify-work"
+  end
+
+  test "parses JSON followed by prose containing braces and respects worker-only cap" do
+    raw =
+      plan_json(%{
+        "tasks" => [%{"key" => "research", "agent" => "@scout", "title" => "Solo"}]
+      }) <> "\n\nNote: placeholders use {curly braces}."
+
+    assert {:ok, plan, verify} = Plan.parse(raw, 1)
+    assert length(plan.tasks) == 1
+    assert verify.agent == "verifier"
+  end
 end

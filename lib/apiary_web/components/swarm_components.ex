@@ -112,17 +112,17 @@ defmodule ApiaryWeb.SwarmComponents do
         <span class="block truncate text-[13px] font-medium text-ink group-hover:text-accent-text">
           {@run.title || @run.prompt}
         </span>
-        <span class="mt-0.5 block truncate font-mono text-[10.5px] text-ink-4">
+        <span class="mt-0.5 block truncate font-mono text-xs text-ink-4">
           {@run.public_id} · {@run.message_count} signals · {format_tokens(
             (@run.tokens_in || 0) + (@run.tokens_out || 0)
           )} tok
         </span>
       </span>
-      <span class="hidden shrink-0 rounded bg-white/[.04] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-3 sm:inline">
+      <span class="hidden shrink-0 rounded bg-white/[.04] px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider text-ink-3 sm:inline">
         {@run.mode}
       </span>
       <span class={[
-        "shrink-0 rounded-full px-2.5 py-0.5 text-[10.5px] font-medium capitalize",
+        "shrink-0 rounded-full px-2.5 py-0.5 text-xs font-medium capitalize",
         run_pill_class(@run.status)
       ]}>
         {@run.status}
@@ -166,7 +166,7 @@ defmodule ApiaryWeb.SwarmComponents do
         <% state = stage_state(key, @stage, @run_status) %>
         <span :if={idx > 0} class="h-px w-3 bg-line-strong" aria-hidden="true" />
         <span class={[
-          "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-[10.5px] font-medium transition-colors",
+          "inline-flex items-center gap-1.5 rounded-full border px-2 py-0.5 text-xs font-medium transition-colors",
           stage_badge_class(state)
         ]}>
           <%= case state do %>
@@ -226,12 +226,12 @@ defmodule ApiaryWeb.SwarmComponents do
           <h2 class="text-[12px] font-semibold uppercase tracking-[.08em] text-ink-2">
             Swarm Constellation
           </h2>
-          <span class="rounded-full border border-line px-2 py-0.5 font-mono text-[10px] text-ink-3">
+          <span class="rounded-full border border-line px-2 py-0.5 font-mono text-xs text-ink-3">
             {length(@roster)} nodes · {length(@channels)} channels
           </span>
         </div>
 
-        <div class="flex flex-wrap items-center gap-3 text-[10.5px] text-ink-3">
+        <div class="flex flex-wrap items-center gap-3 text-xs text-ink-3">
           <span class="inline-flex items-center gap-1.5">
             <span class="size-2 rounded-full bg-[#818cf8]" /> Dispatch
           </span>
@@ -256,14 +256,14 @@ defmodule ApiaryWeb.SwarmComponents do
             <p class="text-[13px] font-medium text-ink">
               Orion is decomposing the prompt into specialized agents…
             </p>
-            <p class="text-[11.5px] text-ink-4">
+            <p class="text-xs text-ink-4">
               Constellation nodes and communication channels appear as soon as the plan locks.
             </p>
           </div>
         <% else %>
-          <div class="relative mx-auto h-[320px] min-w-[580px] w-full max-w-[820px]">
+          <div class="relative mx-auto h-[340px] min-w-[820px] w-full max-w-[920px]">
             <svg
-              viewBox="0 0 760 320"
+              viewBox="0 0 920 340"
               preserveAspectRatio="none"
               class="pointer-events-none absolute inset-0 h-full w-full"
               aria-hidden="true"
@@ -285,19 +285,19 @@ defmodule ApiaryWeb.SwarmComponents do
 
               <%!-- Subtle orbital telemetry rings --%>
               <ellipse
-                cx="380"
-                cy="160"
-                rx="280"
-                ry="114"
+                cx="460"
+                cy="170"
+                rx="340"
+                ry="122"
                 fill="none"
                 stroke="rgba(255,255,255,0.04)"
                 stroke-dasharray="4 6"
               />
               <ellipse
-                cx="380"
-                cy="160"
-                rx="150"
-                ry="70"
+                cx="460"
+                cy="170"
+                rx="185"
+                ry="74"
                 fill="none"
                 stroke="rgba(255,255,255,0.035)"
               />
@@ -341,10 +341,10 @@ defmodule ApiaryWeb.SwarmComponents do
               phx-click="select_channel"
               phx-value-from={channel.from}
               phx-value-to={channel.to}
-              style={"left: #{Float.round(channel.mid_x / 760 * 100, 2)}%; top: #{Float.round(channel.mid_y / 320 * 100, 2)}%;"}
+              style={"left: #{Float.round(channel.mid_x / 920 * 100, 2)}%; top: #{Float.round(channel.mid_y / 340 * 100, 2)}%;"}
               title={"Inspect #{channel.count} signal(s): @#{channel.from} -> @#{channel.to}"}
               class={[
-                "absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border px-1.5 py-px font-mono text-[10px] font-medium transition-transform hover:scale-110",
+                "absolute z-10 -translate-x-1/2 -translate-y-1/2 rounded-full border px-2 py-px font-mono text-xs font-medium transition-transform hover:scale-110",
                 channel_pill_class(
                   channel.category,
                   @inspector == {:channel, channel.from, channel.to}
@@ -356,7 +356,7 @@ defmodule ApiaryWeb.SwarmComponents do
 
             <%!-- Agent Nodes --%>
             <%= for agent <- @roster do %>
-              <% {x, y} = Map.get(@positions, agent.key, {380, 160}) %>
+              <% {x, y} = Map.get(@positions, agent.key, {460, 170}) %>
               <% selected? = @inspector == {:agent, agent.key} %>
               <% active? = agent.status in [:thinking, :working] %>
               <button
@@ -364,9 +364,9 @@ defmodule ApiaryWeb.SwarmComponents do
                 type="button"
                 phx-click="select_agent"
                 phx-value-key={agent.key}
-                style={"left: #{Float.round(x / 760 * 100, 2)}%; top: #{Float.round(y / 320 * 100, 2)}%;"}
+                style={"left: #{Float.round(x / 920 * 100, 2)}%; top: #{Float.round(y / 340 * 100, 2)}%;"}
                 class={[
-                  "group absolute z-20 flex w-[156px] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl border px-2.5 py-2 text-left backdrop-blur-md transition-all",
+                  "group absolute z-20 flex w-[144px] -translate-x-1/2 -translate-y-1/2 items-center gap-2 rounded-xl border px-2.5 py-2 text-left backdrop-blur-md transition-all",
                   cond do
                     selected? ->
                       "border-accent bg-surface-3/95 ring-2 ring-accent/35"
@@ -385,24 +385,24 @@ defmodule ApiaryWeb.SwarmComponents do
                 </span>
                 <span class="min-w-0 flex-1">
                   <span class="flex items-center gap-1">
-                    <span class="truncate text-[12px] font-semibold text-ink">{agent.name}</span>
-                    <span class="shrink-0 rounded bg-white/[.06] px-1 py-px font-mono text-[8.5px] uppercase tracking-wider text-ink-3">
+                    <span class="truncate text-xs font-semibold text-ink">{agent.name}</span>
+                    <span class="shrink-0 rounded bg-white/[.06] px-1 py-px font-mono text-xs uppercase tracking-wider text-ink-3">
                       {role_label(agent)}
                     </span>
                   </span>
-                  <span class="mt-0.5 flex items-center gap-1.5 text-[10px]">
+                  <span class="mt-0.5 flex items-center gap-1.5 text-xs">
                     <span class={node_status_text_class(agent.status)}>
                       {status_label(agent.status)}
                     </span>
                     <span
                       :if={(agent.searches_used || 0) > 0}
-                      class="inline-flex items-center gap-0.5 font-mono text-[9.5px] text-working"
+                      class="inline-flex items-center gap-0.5 font-mono text-xs text-working"
                     >
-                      <.icon name="hero-magnifying-glass" class="size-2.5" />
+                      <.icon name="hero-magnifying-glass" class="size-3" />
                       {agent.searches_used}
                     </span>
                   </span>
-                  <span class="mt-0.5 block truncate text-[10px] text-ink-4">
+                  <span class="mt-0.5 block truncate text-xs text-ink-4">
                     {agent.activity || "Waiting"}
                   </span>
                 </span>
@@ -456,7 +456,7 @@ defmodule ApiaryWeb.SwarmComponents do
 
   defp role_label(%{meta: meta}) when is_map(meta) do
     case Map.get(meta, "role_chip") do
-      chip when is_binary(chip) and chip != "" -> chip |> String.upcase() |> String.slice(0, 7)
+      chip when is_binary(chip) and chip != "" -> chip |> String.upcase() |> String.slice(0, 10)
       _ -> "Worker"
     end
   end
@@ -486,7 +486,7 @@ defmodule ApiaryWeb.SwarmComponents do
       <div class="rounded-2xl border border-line bg-surface-1 p-4 shadow-1">
         <div class="flex flex-wrap items-start justify-between gap-3">
           <div class="min-w-0 flex-1">
-            <p class="text-[10px] font-semibold uppercase tracking-[.08em] text-ink-4">
+            <p class="text-xs font-semibold uppercase tracking-[.08em] text-ink-4">
               Executive Pulse
             </p>
             <p class="mt-1 text-[14px] font-medium leading-6 text-ink">{@narrative}</p>
@@ -538,14 +538,14 @@ defmodule ApiaryWeb.SwarmComponents do
           class="mt-4 rounded-xl border border-done/25 bg-surface-2/70 p-4"
         >
           <div class="mb-2 flex items-center justify-between gap-2">
-            <span class="inline-flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-[.08em] text-done">
+            <span class="inline-flex items-center gap-1.5 text-xs font-semibold uppercase tracking-[.08em] text-done">
               <.icon name="hero-check-circle" class="size-3.5" /> Final Deliverable
             </span>
             <button
               type="button"
               phx-click="select_message"
               phx-value-seq={@summary_message.seq}
-              class="font-mono text-[11px] text-ink-3 hover:text-ink"
+              class="font-mono text-xs text-ink-3 hover:text-ink"
             >
               Inspect ##{@summary_message.seq} →
             </button>
@@ -561,7 +561,7 @@ defmodule ApiaryWeb.SwarmComponents do
           class="mt-4 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-line bg-surface-2/60 px-3.5 py-2.5"
         >
           <div class="min-w-0 flex-1">
-            <div class="flex items-center gap-2 text-[11px] text-ink-3">
+            <div class="flex items-center gap-2 text-xs text-ink-3">
               <span class="font-semibold uppercase tracking-[.08em] text-ink-4">Latest finding</span>
               <span class="font-medium text-ink">
                 {@latest_finding.sender_name || @latest_finding.sender_key}
@@ -576,7 +576,7 @@ defmodule ApiaryWeb.SwarmComponents do
             type="button"
             phx-click="select_message"
             phx-value-seq={@latest_finding.seq}
-            class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-surface-3 px-2.5 text-[11px] font-medium text-ink-2 hover:border-line-strong hover:text-ink"
+            class="inline-flex h-7 shrink-0 items-center gap-1 rounded-md border border-line bg-surface-3 px-2.5 text-xs font-medium text-ink-2 hover:border-line-strong hover:text-ink"
           >
             Inspect
           </button>
@@ -590,10 +590,10 @@ defmodule ApiaryWeb.SwarmComponents do
         class="rounded-2xl border border-line bg-surface-1 p-4 shadow-1"
       >
         <div class="flex items-center justify-between">
-          <h3 class="text-[11px] font-semibold uppercase tracking-[.08em] text-ink-3">
+          <h3 class="text-xs font-semibold uppercase tracking-[.08em] text-ink-3">
             Task Pipeline Spans
           </h3>
-          <span class="font-mono text-[10.5px] text-ink-4">
+          <span class="font-mono text-xs text-ink-4">
             {Enum.count(@tasks, &(&1.status == :done))}/{length(@tasks)} resolved
           </span>
         </div>
@@ -609,13 +609,13 @@ defmodule ApiaryWeb.SwarmComponents do
                 <div class="flex items-center justify-between gap-2">
                   <span class="truncate text-[13px] font-medium text-ink">{task.title}</span>
                   <span class={[
-                    "shrink-0 rounded-full px-2 py-0.5 text-[10px] font-medium",
+                    "shrink-0 rounded-full px-2 py-0.5 text-xs font-medium",
                     task_status_pill(task.status, caveats?)
                   ]}>
                     {task_status_label(task.status, caveats?)}
                   </span>
                 </div>
-                <div class="mt-1 flex flex-wrap items-center gap-2 font-mono text-[10.5px] text-ink-4">
+                <div class="mt-1 flex flex-wrap items-center gap-2 font-mono text-xs text-ink-4">
                   <span>@{task.assignee_key}</span>
                   <span :if={(task.verify_attempts || 0) > 0}>
                     · review {task.verify_attempts}
@@ -623,20 +623,20 @@ defmodule ApiaryWeb.SwarmComponents do
                 </div>
                 <p
                   :if={caveats? && get_in(task.meta || %{}, ["verifier_caveat"])}
-                  class="mt-1.5 line-clamp-2 text-[11px] leading-4 text-waiting/90"
+                  class="mt-1.5 line-clamp-2 text-xs leading-4 text-waiting/90"
                 >
                   Caveat: {get_in(task.meta || %{}, ["verifier_caveat"])}
                 </p>
               </div>
 
               <div class="mt-2.5 flex items-center justify-between gap-2 border-t border-line-soft pt-2">
-                <span class="truncate font-mono text-[10px] text-ink-4">{task.key}</span>
+                <span class="truncate font-mono text-xs text-ink-4">{task.key}</span>
                 <%= if task.result_seq do %>
                   <button
                     type="button"
                     phx-click="select_message"
                     phx-value-seq={task.result_seq}
-                    class="inline-flex items-center gap-1 rounded-md border border-done/30 bg-done/10 px-2 py-0.5 font-mono text-[10.5px] text-done transition-colors hover:bg-done/20"
+                    class="inline-flex items-center gap-1 rounded-md border border-done/30 bg-done/10 px-2 py-0.5 font-mono text-xs text-done transition-colors hover:bg-done/20"
                   >
                     Deliverable ##{task.result_seq}
                   </button>
@@ -645,7 +645,7 @@ defmodule ApiaryWeb.SwarmComponents do
                     type="button"
                     phx-click="select_agent"
                     phx-value-key={task.assignee_key}
-                    class="font-mono text-[10.5px] text-ink-3 hover:text-ink"
+                    class="font-mono text-xs text-ink-3 hover:text-ink"
                   >
                     @{task.assignee_key} details →
                   </button>
@@ -685,7 +685,7 @@ defmodule ApiaryWeb.SwarmComponents do
   def signal_telemetry_bar(assigns) do
     ~H"""
     <div class="border-b border-line px-4 py-3">
-      <div class="flex items-center justify-between text-[10.5px]">
+      <div class="flex items-center justify-between text-xs">
         <span class="font-semibold uppercase tracking-[.08em] text-ink-3">Signal Mix</span>
         <span class="font-mono text-ink-4">{@total} events</span>
       </div>
@@ -717,7 +717,7 @@ defmodule ApiaryWeb.SwarmComponents do
         />
       </div>
 
-      <div class="mt-2 grid grid-cols-4 gap-1 font-mono text-[10px] text-ink-4">
+      <div class="mt-2 grid grid-cols-4 gap-1 font-mono text-xs text-ink-4">
         <span><span class="text-done">●</span> Deliv {@counts.deliverables}</span>
         <span><span class="text-working">●</span> Srch {@counts.searches}</span>
         <span><span class="text-waiting">●</span> Peer {@counts.exchange}</span>
@@ -746,7 +746,7 @@ defmodule ApiaryWeb.SwarmComponents do
         if(@selected, do: "bg-accent-soft/40", else: "hover:bg-white/[.03]")
       ]}
     >
-      <span class="w-8 shrink-0 font-mono text-[10.5px] tabular-nums text-ink-4">
+      <span class="w-8 shrink-0 font-mono text-xs tabular-nums text-ink-4">
         #{pad(@message.seq)}
       </span>
       <.avatar
@@ -756,24 +756,24 @@ defmodule ApiaryWeb.SwarmComponents do
       />
       <span class="min-w-0 flex-1">
         <span class="flex items-center gap-1.5">
-          <span class="truncate text-[11.5px] font-medium text-ink">
+          <span class="truncate text-xs font-medium text-ink">
             {@message.sender_name || @message.sender_key}
           </span>
-          <span class="truncate font-mono text-[10px] text-ink-4">
+          <span class="truncate font-mono text-xs text-ink-4">
             {route_label(@message)}
           </span>
           <span class={[
-            "ml-auto shrink-0 rounded px-1.5 py-px font-mono text-[9px] uppercase tracking-wider",
+            "ml-auto shrink-0 rounded px-1.5 py-px font-mono text-xs uppercase tracking-wider",
             kind_chip_class(@message.kind)
           ]}>
             {kind_label(@message.kind)}
           </span>
         </span>
-        <span class="block truncate text-[11.5px] text-ink-3 group-hover:text-ink-2">
+        <span class="block truncate text-xs text-ink-3 group-hover:text-ink-2">
           {headline(@message.body, 88)}
         </span>
       </span>
-      <span class="shrink-0 font-mono text-[10px] tabular-nums text-ink-4">
+      <span class="shrink-0 font-mono text-xs tabular-nums text-ink-4">
         {relative(@message.inserted_at)}
       </span>
     </button>
@@ -787,6 +787,7 @@ defmodule ApiaryWeb.SwarmComponents do
   attr :agents, :list, required: true
   attr :tasks, :list, required: true
   attr :artifacts, :list, required: true
+  attr :report_body, :string, default: nil
   attr :run, :map, required: true
 
   def inspector_modal(assigns) do
@@ -831,6 +832,7 @@ defmodule ApiaryWeb.SwarmComponents do
               name={name}
               artifacts={@artifacts}
               messages_by_seq={@messages_by_seq}
+              report_body={@report_body}
               run={@run}
             />
           <% nil -> %>
@@ -875,7 +877,7 @@ defmodule ApiaryWeb.SwarmComponents do
           <h2 id="inspector-title" class="truncate text-[14px] font-semibold text-ink">
             Signal #{pad(@message.seq)} · {@message.sender_name || @message.sender_key}
           </h2>
-          <p class="truncate font-mono text-[11px] text-ink-4">
+          <p class="truncate font-mono text-xs text-ink-4">
             {route_label(@message)} · {kind_label(@message.kind)}
             <span :if={@message.task_key}> · task:{@message.task_key}</span>
           </p>
@@ -917,7 +919,7 @@ defmodule ApiaryWeb.SwarmComponents do
       <div :if={@queries != []} class="mb-4 flex flex-wrap gap-1.5">
         <span
           :for={query <- @queries}
-          class="inline-flex items-center gap-1 rounded-full border border-working/30 bg-working/10 px-2.5 py-0.5 font-mono text-[11px] text-working"
+          class="inline-flex items-center gap-1 rounded-full border border-working/30 bg-working/10 px-2.5 py-0.5 font-mono text-xs text-working"
         >
           <.icon name="hero-magnifying-glass" class="size-3" /> {query}
         </span>
@@ -927,17 +929,24 @@ defmodule ApiaryWeb.SwarmComponents do
         {Markdown.render(@message.body)}
       </div>
 
-      <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-line pt-3 font-mono text-[11px] text-ink-4">
+      <div class="mt-5 flex flex-wrap items-center gap-3 border-t border-line pt-3 font-mono text-xs text-ink-4">
         <span :if={tokens(@message) != ""}>{tokens(@message)}</span>
         <span :if={@message.taint != :trusted} class="text-waiting">
           {taint_label(@message.taint)}
         </span>
-        <span class="ml-auto">{clock(@message.inserted_at)}</span>
+        <time
+          id={"inspector-msg-time-#{@message.seq}"}
+          datetime={iso_utc(@message.inserted_at)}
+          phx-hook="LocalTime"
+          class="ml-auto"
+        >
+          {clock(@message.inserted_at)}
+        </time>
         <button
           type="button"
           phx-click="quote"
           phx-value-seq={@message.seq}
-          class="inline-flex h-7 items-center rounded-md border border-line bg-surface-2 px-2.5 font-sans text-[11px] font-medium text-ink-2 hover:border-line-strong hover:text-ink"
+          class="inline-flex h-7 items-center rounded-md border border-line bg-surface-2 px-2.5 font-sans text-xs font-medium text-ink-2 hover:border-line-strong hover:text-ink"
         >
           Quote in guidance
         </button>
@@ -959,11 +968,11 @@ defmodule ApiaryWeb.SwarmComponents do
             <h2 id="inspector-title" class="truncate text-[15px] font-semibold text-ink">
               {@agent.name}
             </h2>
-            <span class="rounded bg-white/[.06] px-1.5 py-0.5 font-mono text-[10px] uppercase tracking-wider text-ink-3">
+            <span class="rounded bg-white/[.06] px-1.5 py-0.5 font-mono text-xs uppercase tracking-wider text-ink-3">
               {role_label(@agent)}
             </span>
           </div>
-          <p class="font-mono text-[11px] text-ink-4">
+          <p class="font-mono text-xs text-ink-4">
             @{@agent.key} · {@agent.model} · {status_label(@agent.status)}
           </p>
         </div>
@@ -983,42 +992,42 @@ defmodule ApiaryWeb.SwarmComponents do
     <div class="min-h-0 flex-1 space-y-4 overflow-y-auto px-5 py-4">
       <div class="grid grid-cols-3 gap-2.5">
         <div class="rounded-xl border border-line bg-surface-2 p-3">
-          <p class="text-[10px] uppercase tracking-wider text-ink-4">Tokens</p>
+          <p class="text-xs uppercase tracking-wider text-ink-4">Tokens</p>
           <p class="mt-0.5 font-mono text-[15px] text-ink">
             {format_tokens((@agent.tokens_in || 0) + (@agent.tokens_out || 0))}
           </p>
         </div>
         <div class="rounded-xl border border-line bg-surface-2 p-3">
-          <p class="text-[10px] uppercase tracking-wider text-ink-4">Turns</p>
+          <p class="text-xs uppercase tracking-wider text-ink-4">Turns</p>
           <p class="mt-0.5 font-mono text-[15px] text-ink">{@agent.turns_used || 0}</p>
         </div>
         <div class="rounded-xl border border-line bg-surface-2 p-3">
-          <p class="text-[10px] uppercase tracking-wider text-ink-4">Searches</p>
+          <p class="text-xs uppercase tracking-wider text-ink-4">Searches</p>
           <p class="mt-0.5 font-mono text-[15px] text-ink">{@agent.searches_used || 0}</p>
         </div>
       </div>
 
       <div class="rounded-xl border border-line bg-surface-2/70 p-3">
-        <p class="text-[10px] font-semibold uppercase tracking-[.08em] text-ink-4">
+        <p class="text-xs font-semibold uppercase tracking-[.08em] text-ink-4">
           Current Telemetry Activity
         </p>
         <p class="mt-1 text-[13px] text-ink-2">{@agent.current_activity || "Waiting"}</p>
       </div>
 
       <div :if={@agent_tasks != []} class="space-y-2">
-        <p class="text-[10px] font-semibold uppercase tracking-[.08em] text-ink-4">Assigned Briefs</p>
+        <p class="text-xs font-semibold uppercase tracking-[.08em] text-ink-4">Assigned Briefs</p>
         <div
           :for={task <- @agent_tasks}
           class="rounded-xl border border-line bg-surface-2/70 p-3"
         >
           <div class="flex items-center justify-between gap-2">
             <span class="text-[13px] font-medium text-ink">{task.title}</span>
-            <span class="font-mono text-[10.5px] text-ink-4">{task.status}</span>
+            <span class="font-mono text-xs text-ink-4">{task.status}</span>
           </div>
           <p :if={task.done_criteria} class="mt-1 text-[12px] text-ink-3">{task.done_criteria}</p>
           <p
             :if={get_in(task.meta || %{}, ["verifier_feedback"])}
-            class="mt-2 rounded-lg border border-waiting/30 bg-waiting/10 px-2.5 py-1.5 text-[11.5px] text-waiting"
+            class="mt-2 rounded-lg border border-waiting/30 bg-waiting/10 px-2.5 py-1.5 text-xs text-waiting"
           >
             Verifier feedback: {get_in(task.meta || %{}, ["verifier_feedback"])}
           </p>
@@ -1026,7 +1035,7 @@ defmodule ApiaryWeb.SwarmComponents do
       </div>
 
       <div>
-        <p class="text-[10px] font-semibold uppercase tracking-[.08em] text-ink-4">
+        <p class="text-xs font-semibold uppercase tracking-[.08em] text-ink-4">
           Signals Emitted ({length(@posts)})
         </p>
         <div class="mt-2 space-y-1.5">
@@ -1037,9 +1046,9 @@ defmodule ApiaryWeb.SwarmComponents do
             phx-value-seq={post.seq}
             class="flex w-full items-center gap-2.5 rounded-xl border border-line bg-surface-2/60 px-3 py-2 text-left transition-colors hover:border-line-strong hover:bg-surface-2"
           >
-            <span class="font-mono text-[10.5px] text-ink-4">#{pad(post.seq)}</span>
+            <span class="font-mono text-xs text-ink-4">#{pad(post.seq)}</span>
             <span class={[
-              "shrink-0 rounded px-1.5 py-px font-mono text-[9.5px] uppercase",
+              "shrink-0 rounded px-1.5 py-px font-mono text-xs uppercase",
               kind_chip_class(post.kind)
             ]}>
               {kind_label(post.kind)}
@@ -1047,7 +1056,7 @@ defmodule ApiaryWeb.SwarmComponents do
             <span class="min-w-0 flex-1 truncate text-[12.5px] text-ink-2">
               {headline(post.body, 110)}
             </span>
-            <span class="font-mono text-[10px] text-ink-4">{relative(post.inserted_at)}</span>
+            <span class="font-mono text-xs text-ink-4">{relative(post.inserted_at)}</span>
           </button>
           <p :if={@posts == []} class="text-[12px] text-ink-4">No signals emitted yet.</p>
         </div>
@@ -1063,7 +1072,7 @@ defmodule ApiaryWeb.SwarmComponents do
         <h2 id="inspector-title" class="truncate text-[15px] font-semibold text-ink">
           Channel: @{@from} → @{@to}
         </h2>
-        <p class="font-mono text-[11px] text-ink-4">{length(@posts)} signal(s) on this arc</p>
+        <p class="font-mono text-xs text-ink-4">{length(@posts)} signal(s) on this arc</p>
       </div>
       <button
         id="close-inspector-btn"
@@ -1085,14 +1094,14 @@ defmodule ApiaryWeb.SwarmComponents do
         class="block w-full rounded-xl border border-line bg-surface-2/70 p-3 text-left transition-colors hover:border-line-strong hover:bg-surface-2"
       >
         <div class="flex items-center gap-2">
-          <span class="font-mono text-[11px] text-ink-4">#{pad(post.seq)}</span>
+          <span class="font-mono text-xs text-ink-4">#{pad(post.seq)}</span>
           <span class={[
-            "rounded px-1.5 py-px font-mono text-[9.5px] uppercase",
+            "rounded px-1.5 py-px font-mono text-xs uppercase",
             kind_chip_class(post.kind)
           ]}>
             {kind_label(post.kind)}
           </span>
-          <span class="ml-auto font-mono text-[10px] text-ink-4">{relative(post.inserted_at)}</span>
+          <span class="ml-auto font-mono text-xs text-ink-4">{relative(post.inserted_at)}</span>
         </div>
         <p class="mt-1.5 line-clamp-3 text-[12.5px] leading-5 text-ink-2">
           {headline(post.body, 220)}
@@ -1105,20 +1114,8 @@ defmodule ApiaryWeb.SwarmComponents do
 
   defp inspector_report(assigns) do
     artifact = Enum.find(assigns.artifacts, &(&1.name == assigns.name))
-
-    body =
-      cond do
-        artifact != nil ->
-          case File.read(artifact.path) do
-            {:ok, content} when content != "" -> content
-            _ -> summary_fallback(assigns.messages_by_seq)
-          end
-
-        true ->
-          summary_fallback(assigns.messages_by_seq)
-      end
-
-    assigns = assign(assigns, artifact: artifact, report_body: body)
+    body = assigns.report_body || summary_fallback(assigns.messages_by_seq)
+    assigns = assign(assigns, artifact: artifact, resolved_body: body)
 
     ~H"""
     <div class="flex items-center justify-between gap-3 border-b border-line px-5 py-3.5">
@@ -1126,14 +1123,14 @@ defmodule ApiaryWeb.SwarmComponents do
         <h2 id="inspector-title" class="truncate text-[15px] font-semibold text-ink">
           {@run.title || "Final Deliverable"}
         </h2>
-        <p class="font-mono text-[11px] text-ink-4">{@name}</p>
+        <p class="font-mono text-xs text-ink-4">{@name}</p>
       </div>
       <div class="flex shrink-0 items-center gap-2">
         <a
           :if={@artifact}
           href={~p"/runs/#{@run.public_id}/artifacts/#{@artifact.name}"}
           download={@artifact.name}
-          class="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2.5 text-[11px] font-medium text-ink-2 hover:border-line-strong hover:text-ink"
+          class="inline-flex h-7 items-center gap-1.5 rounded-md border border-line bg-surface-2 px-2.5 text-xs font-medium text-ink-2 hover:border-line-strong hover:text-ink"
         >
           <.icon name="hero-arrow-down-tray" class="size-3.5" /> Download .md
         </a>
@@ -1151,7 +1148,7 @@ defmodule ApiaryWeb.SwarmComponents do
 
     <div class="min-h-0 flex-1 overflow-y-auto px-6 py-5">
       <div class="markdown max-w-none text-ink-2">
-        {Markdown.render(@report_body)}
+        {Markdown.render(@resolved_body)}
       </div>
     </div>
     """
@@ -1161,7 +1158,10 @@ defmodule ApiaryWeb.SwarmComponents do
     messages_by_seq
     |> Map.values()
     |> Enum.sort_by(& &1.seq, :desc)
-    |> Enum.find(&(&1.kind == :summary))
+    |> Enum.find(fn m ->
+      m.kind == :summary and m.sender_key == "orchestra" and
+        not String.starts_with?(to_string(m.body), "Run complete. Tasks:")
+    end)
     |> case do
       nil -> "_No final report generated yet._"
       msg -> msg.body
@@ -1170,14 +1170,14 @@ defmodule ApiaryWeb.SwarmComponents do
 
   # -- Constellation & Telemetry Graph Builders ------------------------------
 
-  @doc "Computes deterministic 2D coordinates for the swarm constellation (760x320)."
+  @doc "Computes deterministic 2D coordinates for the swarm constellation (920x340)."
   def constellation_positions(roster) do
     coords =
       roster
       |> Enum.find(&(&1.role == :coordinator || &1.key == "orchestra"))
       |> then(fn
         nil -> %{}
-        c -> %{c.key => {380, 54}}
+        c -> %{c.key => {460, 56}}
       end)
 
     coords =
@@ -1185,7 +1185,7 @@ defmodule ApiaryWeb.SwarmComponents do
       |> Enum.find(&(&1.role == :verifier || &1.key == "verifier"))
       |> then(fn
         nil -> coords
-        v -> Map.put(coords, v.key, {380, 266})
+        v -> Map.put(coords, v.key, {460, 284})
       end)
 
     workers =
@@ -1199,22 +1199,21 @@ defmodule ApiaryWeb.SwarmComponents do
   end
 
   defp place_workers([]), do: %{}
-  defp place_workers([single]), do: %{single.key => {380, 160}}
-  defp place_workers([a, b]), do: %{a.key => {205, 160}, b.key => {555, 160}}
+  defp place_workers([single]), do: %{single.key => {460, 170}}
+  defp place_workers([a, b]), do: %{a.key => {250, 170}, b.key => {670, 170}}
 
   defp place_workers(workers) do
     n = length(workers)
-    left = 120
-    right = 640
+    left = 96
+    right = 824
     step = (right - left) / max(n - 1, 1)
 
     workers
     |> Enum.with_index()
     |> Map.new(fn {w, idx} ->
       x = round(left + idx * step)
-      # Gentle upward arch at the center so outer nodes leave breathing room
       progress = idx / max(n - 1, 1) * 2 - 1
-      y = round(146 + 24 * progress * progress)
+      y = round(154 + 26 * progress * progress)
       {w.key, {x, y}}
     end)
   end
@@ -1259,10 +1258,7 @@ defmodule ApiaryWeb.SwarmComponents do
   end
 
   defp message_edges(msg, node_keys) do
-    sender =
-      if msg.sender_key == "you" and MapSet.member?(node_keys, "orchestra"),
-        do: "orchestra",
-        else: msg.sender_key
+    sender = msg.sender_key
 
     if MapSet.member?(node_keys, sender) do
       explicit =
@@ -1341,7 +1337,12 @@ defmodule ApiaryWeb.SwarmComponents do
 
   # -- Formatting & Metadata Helpers -----------------------------------------
 
-  def format_tokens(n) when is_integer(n) and n >= 10_000, do: "#{Float.round(n / 1000, 1)}k"
+  def format_tokens(n) when is_integer(n) and n >= 999_950,
+    do: "#{Float.round(n / 1_000_000, 1)}M"
+
+  def format_tokens(n) when is_integer(n) and n >= 10_000,
+    do: "#{Float.round(n / 1_000, 1)}k"
+
   def format_tokens(n) when is_integer(n), do: Integer.to_string(n)
   def format_tokens(_), do: "0"
 
@@ -1385,12 +1386,21 @@ defmodule ApiaryWeb.SwarmComponents do
   defp taint_label(:derived), do: "derived from web search"
   defp taint_label(_), do: ""
 
+  defp iso_utc(nil), do: nil
+
+  defp iso_utc(dt) do
+    case localize(dt) do
+      nil -> nil
+      utc -> DateTime.to_iso8601(utc)
+    end
+  end
+
   defp clock(nil), do: "--:--"
 
   defp clock(dt) do
     case localize(dt) do
       nil -> "--:--"
-      local -> Calendar.strftime(local, "%H:%M:%S")
+      utc -> Calendar.strftime(utc, "%H:%M:%S UTC")
     end
   end
 
@@ -1400,7 +1410,7 @@ defmodule ApiaryWeb.SwarmComponents do
     unix =
       case localize(dt) do
         nil -> System.system_time(:second)
-        local -> DateTime.to_unix(local)
+        utc -> DateTime.to_unix(utc)
       end
 
     diff = System.system_time(:second) - unix
@@ -1415,14 +1425,14 @@ defmodule ApiaryWeb.SwarmComponents do
   end
 
   defp localize(%DateTime{} = dt) do
-    case DateTime.shift_zone(dt, "America/New_York") do
-      {:ok, local} -> local
+    case DateTime.shift_zone(dt, "Etc/UTC") do
+      {:ok, utc} -> utc
       _ -> dt
     end
   end
 
   defp localize(%NaiveDateTime{} = naive) do
-    naive |> DateTime.from_naive!("Etc/UTC") |> localize()
+    DateTime.from_naive!(naive, "Etc/UTC")
   end
 
   defp localize(_), do: nil

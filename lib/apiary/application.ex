@@ -15,6 +15,7 @@ defmodule Apiary.Application do
       {Registry, keys: :unique, name: Apiary.AgentRegistry},
       {Registry, keys: :unique, name: Apiary.RunRegistry},
       {Task.Supervisor, name: Apiary.TaskSupervisor},
+      Apiary.Swarm.RunMonitor,
       {DynamicSupervisor, strategy: :one_for_one, name: Apiary.RunSupervisor},
       ApiaryWeb.Endpoint
     ]

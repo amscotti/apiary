@@ -39,4 +39,10 @@ defmodule Apiary.LLM.SSETest do
     {events, _} = SSE.push(state, "\n\n")
     assert [{:data, %{"a" => 1}}] = events
   end
+
+  test "flush emits trailing event when stream closes without a blank line" do
+    {events, state} = SSE.push(SSE.new(), "data: {\"ok\":true}")
+    assert events == []
+    assert {[{:data, %{"ok" => true}}], _clean} = SSE.flush(state)
+  end
 end

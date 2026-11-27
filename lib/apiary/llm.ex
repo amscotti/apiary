@@ -7,6 +7,6 @@ defmodule Apiary.LLM do
 
   @doc "The model name shown in the UI."
   def default_model do
-    Application.get_env(:apiary, :llm, []) |> Keyword.get(:model, "deepseek-v4-flash")
+    Application.get_env(:apiary, :llm, []) |> Keyword.get(:model, "deepseek-flash")
   end
 end

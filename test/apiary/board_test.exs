@@ -98,6 +98,25 @@ defmodule Apiary.BoardTest do
     assert message.seq == 2
   end
 
+  test "enforces allowed message kinds by caller role", %{run: run} do
+    assert {:error, {:disallowed_kind, :verify, :worker}} =
+             Board.append(run.public_id, "scout", %{
+               kind: :verify,
+               body: "fake verdict from worker"
+             })
+
+    assert {:error, {:disallowed_kind, :summary, :worker}} =
+             Board.append(run.public_id, "scout", %{
+               kind: :summary,
+               body: "fake report from worker"
+             })
+  end
+
+  test "returns {:error, :no_board} when posting to a closed board" do
+    assert {:error, :no_board} =
+             Board.append("nonexistent-board", "you", %{kind: :question, body: "hello?"})
+  end
+
   defp wait_for_new_board(name, old_pid, attempts \\ 100)
 
   defp wait_for_new_board(_name, _old_pid, 0), do: flunk("board did not restart")

@@ -1,10 +1,10 @@
 import Config
 
-# Load a local .env file when present. Real environment variables always win,
-# so exporting a key in the shell still overrides the file.
+# Load a local .env file when present (outside :test). Real environment variables
+# always win, so exporting a key in the shell still overrides the file.
 env_file = Path.expand("../.env", __DIR__)
 
-if File.exists?(env_file) do
+if config_env() != :test and File.exists?(env_file) do
   env_file
   |> File.stream!()
   |> Enum.each(fn line ->
@@ -89,39 +89,85 @@ if config_env() == :prod do
     secret_key_base: secret_key_base
 end
 
-llm_key = System.get_env("APIARY_LLM_API_KEY") || System.get_env("DEEPSEEK_API_KEY")
+parse_pos_int = fn value, default ->
+  case value && Integer.parse(String.trim(value)) do
+    {n, ""} when n > 0 -> n
+    _ -> default
+  end
+end
 
-config :apiary, :llm,
-  base_url: System.get_env("APIARY_LLM_BASE_URL") || "https://api.deepseek.com/v1",
-  api_key: llm_key,
-  model: System.get_env("APIARY_MODEL") || "deepseek-v4-flash",
-  verifier_model: System.get_env("APIARY_MODEL_VERIFIER"),
-  timeout_ms: String.to_integer(System.get_env("APIARY_LLM_TIMEOUT_MS") || "180000")
+parse_limit = fn value ->
+  case value && String.trim(value) do
+    nil ->
+      :infinity
+
+    "" ->
+      :infinity
+
+    lower when lower in ["0", "infinity", "unlimited"] ->
+      :infinity
+
+    other ->
+      case Integer.parse(other) do
+        {n, ""} when n > 0 -> n
+        _ -> :infinity
+      end
+  end
+end
+
+llm_key = System.get_env("APIARY_LLM_API_KEY") || System.get_env("DEEPSEEK_API_KEY")
+reasoning_effort = System.get_env("APIARY_REASONING_EFFORT")
+json_mode = System.get_env("APIARY_LLM_JSON_MODE") in ["on", "true", "1"]
+
+llm_base =
+  [
+    model: System.get_env("APIARY_MODEL") || "deepseek-flash",
+    verifier_model: System.get_env("APIARY_MODEL_VERIFIER"),
+    timeout_ms: parse_pos_int.(System.get_env("APIARY_LLM_TIMEOUT_MS"), 180_000),
+    reasoning_effort:
+      if(is_binary(reasoning_effort) and reasoning_effort != "", do: reasoning_effort),
+    json_mode: json_mode
+  ]
 
 if config_env() != :test do
-  config :apiary, :llm, client: Apiary.LLM.ReqClient
+  config :apiary,
+         :llm,
+         llm_base ++
+           [
+             client: Apiary.LLM.ReqClient,
+             base_url: System.get_env("APIARY_LLM_BASE_URL") || "https://api.deepseek.com/v1",
+             api_key: llm_key
+           ]
 
   config :apiary, :search,
     provider: Apiary.Search.DeepSeek,
     base_url: System.get_env("APIARY_SEARCH_BASE_URL") || "https://api.deepseek.com",
     api_key: llm_key,
     enabled: System.get_env("APIARY_SEARCH", "on") != "off"
+else
+  config :apiary, :llm, llm_base
 end
 
-parse_limit = fn value ->
-  case value do
-    nil -> :infinity
-    "" -> :infinity
-    "0" -> :infinity
-    "infinity" -> :infinity
-    "unlimited" -> :infinity
-    other -> String.to_integer(other)
+artifacts_root =
+  case System.get_env("APIARY_ARTIFACTS_ROOT") do
+    dir when is_binary(dir) and dir != "" ->
+      dir
+
+    _ ->
+      if config_env() == :prod and is_binary(System.get_env("DATABASE_PATH")) do
+        Path.join(Path.dirname(System.get_env("DATABASE_PATH")), "artifacts")
+      else
+        nil
+      end
   end
+
+if artifacts_root do
+  config :apiary, :artifacts_root, artifacts_root
 end
 
 config :apiary, :limits,
-  max_agents: String.to_integer(System.get_env("APIARY_MAX_AGENTS") || "6"),
-  max_concurrency: String.to_integer(System.get_env("APIARY_MAX_CONCURRENCY") || "6"),
+  max_agents: parse_pos_int.(System.get_env("APIARY_MAX_AGENTS"), 6),
+  max_concurrency: parse_pos_int.(System.get_env("APIARY_MAX_CONCURRENCY"), 6),
   max_tokens_per_run: parse_limit.(System.get_env("APIARY_MAX_TOKENS_RUN")),
   max_tokens_per_agent: parse_limit.(System.get_env("APIARY_MAX_TOKENS_AGENT")),
   max_messages: parse_limit.(System.get_env("APIARY_MAX_MESSAGES")),

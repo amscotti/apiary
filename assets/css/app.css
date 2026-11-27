@@ -45,9 +45,9 @@
   --color-line-soft: rgba(255, 255, 255, 0.04);
 
   --color-ink: #eceef2;
-  --color-ink-2: #a6adb8;
-  --color-ink-3: #7d8590;
-  --color-ink-4: #565d66;
+  --color-ink-2: #b4bcc7;
+  --color-ink-3: #97a0ab;
+  --color-ink-4: #858e99;
 
   --color-accent: #5b58e8;
   --color-accent-hover: #6562ee;
@@ -278,6 +278,8 @@ dialog.inspector-dialog::backdrop {
 .markdown li { margin: 0.25em 0; }
 .markdown li > ul, .markdown li > ol { margin: 0.3em 0; }
 .markdown hr { border: 0; border-top: 1px solid var(--color-line); margin: 1.2em 0; }
+.markdown blockquote { margin: 0.7em 0; border-left: 2px solid var(--color-accent); background: rgba(91, 88, 232, 0.08); padding: 0.45em 0.85em; border-radius: 0 8px 8px 0; color: var(--color-ink-2); }
+.markdown blockquote p { margin: 0; }
 .markdown-table-wrap { overflow-x: auto; margin: 0.8em 0; border: 1px solid var(--color-line-soft); border-radius: 10px; background: rgba(255, 255, 255, 0.02); }
 @media (max-width: 640px) {
   .markdown-table-wrap { max-width: calc(100vw - 4rem); }

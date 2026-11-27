@@ -12,12 +12,35 @@ defmodule Apiary.Board do
 
   def topic(public_id), do: "run:#{public_id}"
 
+  def alive?(public_id) when is_binary(public_id) do
+    case Registry.lookup(Apiary.RunRegistry, {:board, public_id}) do
+      [{pid, _}] -> Process.alive?(pid)
+      [] -> false
+    end
+  end
+
   def append(public_id, caller_key, attrs) do
-    GenServer.call(via(public_id), {:append, caller_key, attrs}, 15_000)
+    if alive?(public_id) do
+      try do
+        GenServer.call(via(public_id), {:append, caller_key, attrs}, 15_000)
+      catch
+        :exit, _ -> {:error, :no_board}
+      end
+    else
+      {:error, :no_board}
+    end
   end
 
   def register_agent(public_id, agent) do
-    GenServer.call(via(public_id), {:register, agent}, 5_000)
+    if alive?(public_id) do
+      try do
+        GenServer.call(via(public_id), {:register, agent}, 5_000)
+      catch
+        :exit, _ -> {:error, :no_board}
+      end
+    else
+      {:error, :no_board}
+    end
   end
 
   @doc """
@@ -76,6 +99,13 @@ defmodule Apiary.Board do
     run_id
     |> Runs.list_messages(limit)
     |> Enum.map(&Apiary.Board.Server.to_payload/1)
+  end
+
+  def get_payload(run_id, seq) when is_integer(seq) do
+    case Runs.get_message_by_seq(run_id, seq) do
+      nil -> nil
+      message -> Apiary.Board.Server.to_payload(message)
+    end
   end
 
   defp via(public_id), do: Apiary.Swarm.Names.board(public_id)

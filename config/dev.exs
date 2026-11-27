@@ -2,7 +2,7 @@ import Config
 
 config :apiary, Apiary.Repo,
   database: Path.expand("../apiary_dev.db", __DIR__),
-  pool_size: 1,
+  pool_size: 5,
   journal_mode: :wal,
   busy_timeout: 5000,
   stacktrace: true,
@@ -22,8 +22,6 @@ config :apiary, ApiaryWeb.Endpoint,
 config :apiary, dev_routes: true
 
 config :logger, :default_formatter, format: "[$level] $message\n"
-
-config :elixir, :time_zone_database, Tzdata.TimeZoneDatabase
 
 config :phoenix, :stacktrace_depth, 20
 config :phoenix, :plug_init_mode, :runtime

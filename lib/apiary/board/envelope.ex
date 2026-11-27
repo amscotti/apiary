@@ -27,14 +27,71 @@ defmodule Apiary.Board.Envelope do
   @kinds Apiary.Runs.Message.kinds()
   @max_body 64_000
 
+  @type kind ::
+          :task
+          | :question
+          | :answer
+          | :proposal
+          | :critique
+          | :artifact_ref
+          | :vote
+          | :status
+          | :escalation
+          | :approval
+          | :verify
+          | :summary
+          | :search
+          | :system
+
+  @type taint :: :trusted | :untrusted | :derived
+
+  @type build_error ::
+          :missing_kind
+          | {:unknown_kind, term()}
+          | {:disallowed_kind, kind(), atom() | nil}
+          | :missing_body
+          | :empty_body
+          | :body_too_long
+          | :sender_spoofing
+          | :capabilities_not_supported
+
+  @type caller :: %{
+          optional(:key) => String.t(),
+          optional(:name) => String.t(),
+          optional(:role) => atom(),
+          optional(atom()) => any()
+        }
+
+  @type t :: %__MODULE__{
+          id: String.t() | nil,
+          run_id: pos_integer(),
+          seq: non_neg_integer(),
+          sender_key: String.t(),
+          sender_name: String.t() | nil,
+          sender_role: atom() | nil,
+          kind: kind(),
+          task_key: String.t() | nil,
+          in_reply_to: non_neg_integer() | nil,
+          recipients: [String.t()],
+          body: String.t(),
+          taint: taint(),
+          tokens_in: non_neg_integer(),
+          tokens_out: non_neg_integer(),
+          meta: map(),
+          created_at: DateTime.t() | nil
+        }
+
+  @spec kinds() :: [kind()]
   def kinds, do: @kinds
 
   @doc """
   Builds a validated envelope. `caller` is a roster entry resolved by the board
   from the calling process's registered key — never from the payload.
   """
+  @spec build(map(), caller(), map(), non_neg_integer()) :: {:ok, t()} | {:error, build_error()}
   def build(attrs, caller, roster, seq) do
     with {:ok, kind} <- fetch_kind(attrs),
+         :ok <- validate_kind_for_role(kind, caller[:role]),
          {:ok, body} <- fetch_body(attrs),
          :ok <- reject_sender(attrs),
          {:ok, recipients, explicit_known, unknown} <- recipients(attrs, body, roster),
@@ -78,6 +135,36 @@ defmodule Apiary.Board.Envelope do
       other -> {:error, {:unknown_kind, other}}
     end
   end
+
+  defp validate_kind_for_role(_kind, nil), do: :ok
+
+  defp validate_kind_for_role(kind, :coordinator)
+       when kind in [:task, :status, :summary, :system, :question, :answer, :escalation],
+       do: :ok
+
+  defp validate_kind_for_role(kind, :verifier)
+       when kind in [:verify, :status, :search, :question, :critique],
+       do: :ok
+
+  defp validate_kind_for_role(kind, :worker)
+       when kind in [
+              :proposal,
+              :answer,
+              :critique,
+              :question,
+              :status,
+              :search,
+              :artifact_ref,
+              :vote,
+              :escalation
+            ],
+       do: :ok
+
+  defp validate_kind_for_role(kind, :human)
+       when kind in [:question, :answer, :critique, :approval, :status],
+       do: :ok
+
+  defp validate_kind_for_role(kind, role), do: {:error, {:disallowed_kind, kind, role}}
 
   defp fetch_body(attrs) do
     body = attrs[:body]
@@ -129,6 +216,7 @@ defmodule Apiary.Board.Envelope do
   defp normalize_keys(_), do: []
 
   @doc "Derived taint is the max of inputs; a message cannot launder it away."
+  @spec derive_taint([taint() | term()]) :: taint()
   def derive_taint(taints) do
     cond do
       Enum.any?(taints, &(&1 == :derived)) -> :derived

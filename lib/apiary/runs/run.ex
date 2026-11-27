@@ -39,7 +39,7 @@ defmodule Apiary.Runs.Run do
 
   def status_changeset(run, status, attrs \\ %{}) do
     run
-    |> cast(Map.put(attrs, :status, status), [:status, :error, :meta])
+    |> cast(Map.put(attrs, :status, status), [:status, :error, :meta, :completed_at])
     |> maybe_complete()
   end
 
@@ -47,6 +47,9 @@ defmodule Apiary.Runs.Run do
     case get_change(changeset, :status) do
       status when status in [:complete, :failed, :capped, :stopped] ->
         put_change(changeset, :completed_at, DateTime.utc_now())
+
+      :running ->
+        put_change(changeset, :completed_at, nil)
 
       _ ->
         changeset

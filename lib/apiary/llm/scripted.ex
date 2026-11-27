@@ -128,7 +128,14 @@ defmodule Apiary.LLM.Scripted do
   defp response_text(%{purpose: :turn} = request) do
     key = get_in(request, [:agent, :key]) || "maker"
     turn = Map.get(request, :turn, 1)
-    searched? = Enum.any?(request.messages, &String.contains?(content(&1), "<search_results"))
+
+    searched? =
+      not Apiary.Search.enabled?() or
+        Enum.any?(request.messages, fn m ->
+          Map.get(m, :role) in [:user, "user"] and
+            String.contains?(content(m), "<search_results")
+        end)
+
     Jason.encode!(turn_for(key, turn, searched?))
   end
 

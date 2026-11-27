@@ -20,15 +20,19 @@ defmodule Apiary.Runs do
         public_id: short_id(),
         prompt: prompt,
         title: title_from(prompt),
-        model: Keyword.get(opts, :model) || llm_config(:model, "deepseek-v4-flash"),
+        model: Keyword.get(opts, :model) || llm_config(:model, "deepseek-flash"),
         mode: Keyword.get(opts, :mode, :live)
       }
 
       case %Run{} |> Run.changeset(attrs) |> Repo.insert() do
         {:ok, run} ->
           case start_conductor(run) do
-            {:ok, _pid} -> {:ok, run}
-            {:error, reason} -> {:error, reason}
+            {:ok, _pid} ->
+              {:ok, run}
+
+            {:error, reason} ->
+              set_status(run, :failed, %{error: "Failed to start run: #{inspect(reason)}"})
+              {:error, reason}
           end
 
         {:error, changeset} ->
@@ -43,30 +47,83 @@ defmodule Apiary.Runs do
     DynamicSupervisor.start_child(Apiary.RunSupervisor, spec)
   end
 
+  def terminate_supervisor(public_id) when is_binary(public_id) do
+    case Registry.lookup(Apiary.RunRegistry, {:sup, public_id}) do
+      [{pid, _}] -> DynamicSupervisor.terminate_child(Apiary.RunSupervisor, pid)
+      [] -> :ok
+    end
+  end
+
   def stop_run(%Run{} = run) do
     require Logger
 
-    Logger.warning("stopping run #{run.public_id}")
+    Logger.info("stopping run #{run.public_id}")
+    Apiary.Swarm.RunMonitor.unwatch(run.public_id)
 
-    case Registry.lookup(Apiary.RunRegistry, {:sup, run.public_id}) do
-      [{pid, _}] ->
-        result = DynamicSupervisor.terminate_child(Apiary.RunSupervisor, pid)
-        Logger.warning("terminate_child #{inspect(pid)} -> #{inspect(result)}")
-        set_status(run, :stopped)
-        result
+    fresh = get_run_by_public_id(run.public_id) || run
 
-      [] ->
-        Logger.warning("no supervisor found for #{run.public_id}, marking stopped")
-        set_status(run, :stopped)
-        :ok
+    if Registry.lookup(Apiary.RunRegistry, run.public_id) != [] do
+      try do
+        Apiary.Swarm.Conductor.stop(run.public_id)
+      catch
+        :exit, _ -> :ok
+      end
     end
+
+    result = terminate_supervisor(run.public_id)
+
+    after_stop = get_run_by_public_id(run.public_id) || fresh
+
+    if after_stop.status in [:planning, :running] do
+      finalize_abandoned_run(after_stop, :stopped, "Stopped by the user.")
+    end
+
+    result
   end
 
   def stop_run(public_id) when is_binary(public_id) do
     case get_run_by_public_id(public_id) do
-      nil -> :ok
-      run -> stop_run(run)
+      nil ->
+        Apiary.Swarm.RunMonitor.unwatch(public_id)
+        terminate_supervisor(public_id)
+
+      run ->
+        stop_run(run)
     end
+  end
+
+  def fail_abandoned_run(%Run{} = run, reason) do
+    terminate_supervisor(run.public_id)
+    finalize_abandoned_run(run, :failed, reason)
+  end
+
+  defp finalize_abandoned_run(%Run{} = run, status, reason) do
+    set_status(run, status, %{error: reason})
+
+    agent_target = if status == :stopped, do: :stopped, else: :failed
+    activity = if status == :stopped, do: "Stopped", else: "Run failed"
+
+    from(a in Agent,
+      where: a.run_id == ^run.id and a.status in [:queued, :thinking, :working, :waiting]
+    )
+    |> Repo.update_all(set: [status: agent_target, current_activity: activity])
+
+    from(t in Task,
+      where: t.run_id == ^run.id and t.status in [:pending, :ready, :running]
+    )
+    |> Repo.update_all(set: [status: :blocked])
+
+    topic = "run:#{run.public_id}"
+    Phoenix.PubSub.broadcast(Apiary.PubSub, topic, :agents_changed)
+    Phoenix.PubSub.broadcast(Apiary.PubSub, topic, :tasks_changed)
+
+    Phoenix.PubSub.broadcast(
+      Apiary.PubSub,
+      topic,
+      {:run_status, %{status: status, error: reason}}
+    )
+
+    :ok
   end
 
   def via(public_id), do: {:via, Registry, {Apiary.RunRegistry, public_id}}
@@ -103,6 +160,10 @@ defmodule Apiary.Runs do
         where: m.run_id == ^run_id and m.seq in ^seqs,
         order_by: [asc: m.seq]
     )
+  end
+
+  def get_message_by_seq(run_id, seq) when is_integer(seq) do
+    Repo.get_by(Message, run_id: run_id, seq: seq)
   end
 
   def list_agents(run_id) do

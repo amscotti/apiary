@@ -59,7 +59,7 @@ defmodule Apiary.Swarm.UpdatesTest do
           %{seq: 2, sender_key: "scout", recipients: [], kind: :search, body: search}
         ]
       )
-      |> Enum.filter(&String.contains?(&1.content, "<board"))
+      |> Enum.filter(&(&1.role == "user" and String.contains?(&1.content, "<board ")))
 
     assert String.contains?(message.content, answer)
     assert String.contains?(message.content, String.slice(search, 0, 500))

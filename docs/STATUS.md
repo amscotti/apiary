@@ -1,50 +1,29 @@
-# Apiary — status
+# Apiary — Project Status
 
-Built overnight (2026-11-14) from `PLAN-apiary.md`. Runs at
-<http://localhost:4000> on this VM.
+Phoenix LiveView + SQLite multi-agent research observatory running via Bandit at <http://localhost:4000>.
 
-## What works
+## Current Capabilities
 
-- Prompt-first landing → live run view (one LiveView, `push_patch`).
-- Coordinator plans through DeepSeek v4 flash and posts a public brief per task.
-- Named agents with generated pixel avatars, role chips, live status and token meters.
-- Append-only board with `#seq`, `sender → @recipients`, search rows, verdict rows and system rules.
-- Agents actually talk to each other: mentions wake a waiting agent, and every
-  message names who it answers.
-- DeepSeek Search API wired end to end; a research agent posts its results before
-  answering. Fetch API is implemented in the provider but not used by prompts yet.
-- Verifier judges every task against its stated done criterion; a fail re-opens
-  the task. Completion is evidence-based, not self-certified.
-- Runtime caps: 600k tokens/run, 150k/agent, 400 messages, 12 turns/agent, 10 searches/agent.
-- Live token totals, elapsed time, plan checklist, agent detail pane, mobile avatar strip.
-- Scripted "Demo swarm" mode for a zero-cost rehearsal.
+- **4-Stage Workflow**: Planning (`Orion`) → Parallel Research & Execution → Evidence Verification (`Vera`) → Final Markdown Synthesis (`report.md`).
+- **Observability UI (`ApiaryWeb.SwarmLive`)**:
+  - Single-page LiveView switching cleanly between prompt launcher and live observatory via `push_patch`.
+  - Constellation view showing agents, roles, searches used, and directed communication arcs.
+  - Executive Pulse summary, task spans, clickable compact signal tape (`phx-update="stream"`), and on-demand `<dialog>` modal inspection.
+- **Fault Tolerance & Convergence**:
+  - `Apiary.Swarm.RunMonitor` watches coordinators and marks abandoned runs failed on unexpected exit.
+  - Cycle & self-dependency validation in `Plan.parse/2`; instant deadlock detection in `Conductor`.
+  - Verifier remediation capped at 2 rounds (advancing with caveats when a deliverable exists), bounded handling for omitted verdicts with configurable backoff, and per-task turn caps preventing endless empty turns.
+  - Taint derivation across search/board inputs, fenced prompt segments, and role-enforced board message kinds.
+- **Limits & Search**:
+  - Soft limits default to unlimited (`:infinity`) and can be constrained via `APIARY_MAX_*` environment variables.
+  - `APIARY_SEARCH=off` gracefully switches prompts and scripted demo mode to search-free operation.
+
+## Known Operational Notes
+
+- Single-node SQLite deployment with no built-in authentication; run behind a reverse proxy or on localhost only.
+- Live LLM runs depend on upstream provider latency and reasoning token budgets (`APIARY_MODEL`, `APIARY_REASONING_EFFORT`).
+- Finished runs automatically clean up their supervision tree after `:run_reap_ms` (default 300s for completed runs, immediate for failed/stopped/capped runs) and resume cleanly on human follow-up messages when the board is still open.
 
 ## Verification
 
-`mix gate` (format, warnings-as-errors, tests, no-Node assets, layer checks,
-secret scan) is green. **33 tests**, including a full scripted run that asserts a
-search row, a verifier verdict, a summary, four distinct senders and
-agent-to-agent recipients.
-
-Screenshots: `docs/screenshots/{landing,run-live,run-complete,run-mobile}.png`.
-
-## Known limits
-
-- Real runs are slow: 2–4 minutes for four agents. A per-turn deadline (150 s)
-  and the stall sentinel (90 s warn / 180 s fail) stop hangs, but a model that
-  reasons for minutes still burns wall-clock time.
-- A verifier can fail work; the task is retried once, then the run fails visibly.
-  That is intended, but it makes real-run cost less predictable than the demo.
-- Single node, SQLite, no auth. Not exposed beyond localhost.
-- `inotify-tools` is missing, so Phoenix live reload is off; edits need a restart.
-- The `AGENTS.md` in the repo is Phoenix's generated boilerplate, not ours.
-
-## Run it
-
-```bash
-source ~/.config/apiary/env    # DEEPSEEK_API_KEY
-cd ~/code/apiary
-mix phx.server                 # already running on :4000
-```
-
-`APIARY_SEARCH=off` disables search. `APIARY_MODEL` switches models.
+Run `mix gate` to execute formatting checks, strict compilation (`--warnings-as-errors`), all ExUnit suites (`MIX_ENV=test`), Node-free asset build checks, layer boundaries, and secret scans.

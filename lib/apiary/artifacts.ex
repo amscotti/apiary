@@ -12,13 +12,41 @@ defmodule Apiary.Artifacts do
   end
 
   defp artifacts_root do
-    Application.get_env(:apiary, :artifacts_root) || Path.join([File.cwd!(), "priv", "artifacts"])
+    Application.get_env(:apiary, :artifacts_root) ||
+      Application.app_dir(:apiary, "priv/artifacts")
+  end
+
+  def has_deliverables?(%Runs.Run{} = run) do
+    tasks = Runs.list_tasks(run.id)
+
+    any_task_deliverable? =
+      Enum.any?(tasks, fn t ->
+        t.assignee_key != "verifier" and not is_nil(t.result_seq)
+      end)
+
+    if any_task_deliverable? do
+      true
+    else
+      run.id
+      |> Runs.list_messages(200)
+      |> Enum.any?(fn m ->
+        m.kind == :summary and m.sender_key == "orchestra" and
+          not String.starts_with?(to_string(m.body), "Run complete. Tasks:") and
+          String.trim(to_string(m.body)) != ""
+      end)
+    end
   end
 
   def ensure!(run) do
     case list(run) do
-      [] -> write_report(run, draft_report(run))
-      existing -> existing
+      [] ->
+        case draft_report(run) do
+          nil -> []
+          body -> write_report(run, body)
+        end
+
+      existing ->
+        existing
     end
   end
 
@@ -29,9 +57,13 @@ defmodule Apiary.Artifacts do
       {:ok, files} ->
         files
         |> Enum.filter(&String.ends_with?(&1, ".md"))
-        |> Enum.map(fn name ->
+        |> Enum.flat_map(fn name ->
           full = Path.join(path, name)
-          %{name: name, path: full, size: File.stat!(full).size}
+
+          case File.stat(full) do
+            {:ok, %{size: size}} -> [%{name: name, path: full, size: size}]
+            {:error, _} -> []
+          end
         end)
         |> Enum.sort_by(& &1.name)
 
@@ -41,15 +73,20 @@ defmodule Apiary.Artifacts do
   end
 
   def read(run, name) do
-    if String.contains?(name, "..") or String.contains?(name, "/") do
-      {:error, :invalid_name}
-    else
+    if valid_filename?(name) do
       case File.read(Path.join(dir(run.public_id), name)) do
         {:ok, body} -> {:ok, body}
         {:error, :enoent} -> {:error, :not_found}
         {:error, reason} -> {:error, reason}
       end
+    else
+      {:error, :invalid_name}
     end
+  end
+
+  defp valid_filename?(name) do
+    is_binary(name) and name != "" and name not in [".", ".."] and
+      Path.basename(name) == name and not String.contains?(name, ["/", "\\", "\0"])
   end
 
   def write_report(run, body) do
@@ -61,7 +98,6 @@ defmodule Apiary.Artifacts do
   end
 
   def compile_deliverables_report(run, tasks, messages) do
-    by_seq = Map.new(messages, &{&1.seq, &1})
     goal = get_in(run.meta || %{}, ["goal"]) || run.prompt
 
     worker_tasks =
@@ -69,15 +105,43 @@ defmodule Apiary.Artifacts do
       |> Enum.reject(&(&1.assignee_key == "verifier"))
       |> Enum.sort_by(& &1.id)
 
+    base_by_seq = Map.new(messages, &{&1.seq, &1})
+
+    missing_seqs =
+      worker_tasks
+      |> Enum.map(& &1.result_seq)
+      |> Enum.reject(&(is_nil(&1) or Map.has_key?(base_by_seq, &1)))
+      |> Enum.uniq()
+
+    extra_pinned =
+      if missing_seqs == [] or is_nil(Map.get(run, :id)) do
+        []
+      else
+        Runs.get_messages_by_seqs(run.id, missing_seqs)
+      end
+
+    by_seq = Enum.reduce(extra_pinned, base_by_seq, &Map.put(&2, &1.seq, &1))
+    task_counts_by_agent = Enum.frequencies_by(worker_tasks, & &1.assignee_key)
+
     sections =
       Enum.map(worker_tasks, fn task ->
+        sole_task_for_agent? = Map.get(task_counts_by_agent, task.assignee_key, 0) == 1
+
         deliverable =
           (task.result_seq && Map.get(by_seq, task.result_seq)) ||
             messages
             |> Enum.reverse()
             |> Enum.find(fn m ->
-              m.sender_key == task.assignee_key and m.kind in [:answer, :proposal, :critique]
-            end)
+              m.task_key == task.key and m.kind in [:answer, :proposal, :critique]
+            end) ||
+            if(sole_task_for_agent?,
+              do:
+                messages
+                |> Enum.reverse()
+                |> Enum.find(fn m ->
+                  m.sender_key == task.assignee_key and m.kind in [:answer, :proposal, :critique]
+                end)
+            )
 
         body =
           if deliverable && String.trim(to_string(deliverable.body)) != "" do
@@ -102,7 +166,7 @@ defmodule Apiary.Artifacts do
     verify_msg =
       messages
       |> Enum.reverse()
-      |> Enum.find(&(&1.kind == :verify))
+      |> Enum.find(&(&1.kind == :verify and &1.sender_key == "verifier"))
 
     verify_section =
       if verify_msg do
@@ -127,20 +191,26 @@ defmodule Apiary.Artifacts do
     |> String.trim()
   end
 
-  defp draft_report(run) do
+  def draft_report(run) do
     messages = Runs.list_messages(run.id, 200)
 
     summary =
       messages
       |> Enum.reverse()
       |> Enum.find(fn m ->
-        m.kind == :summary and not String.starts_with?(to_string(m.body), "Run complete. Tasks:")
+        m.kind == :summary and m.sender_key == "orchestra" and
+          not String.starts_with?(to_string(m.body), "Run complete. Tasks:")
       end)
 
-    if summary && String.trim(to_string(summary.body)) != "" do
-      summary.body
-    else
-      compile_deliverables_report(run, Runs.list_tasks(run.id), messages)
+    cond do
+      summary && String.trim(to_string(summary.body)) != "" ->
+        summary.body
+
+      has_deliverables?(run) ->
+        compile_deliverables_report(run, Runs.list_tasks(run.id), messages)
+
+      true ->
+        nil
     end
   end
 end
