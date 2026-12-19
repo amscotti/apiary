@@ -67,12 +67,21 @@ defmodule Apiary.Artifacts do
         end)
         |> Enum.sort_by(& &1.name)
 
-      {:error, :enoent} ->
+      {:error, _reason} ->
         []
     end
   end
 
   def read(run, name) do
+    if name == "report.md" and get_in(run.meta || %{}, ["report_saved"]) == false do
+      # A previous file may still exist after an unsuccessful replacement.
+      {:error, :not_found}
+    else
+      read_file(run, name)
+    end
+  end
+
+  defp read_file(run, name) do
     if valid_filename?(name) do
       case File.read(Path.join(dir(run.public_id), name)) do
         {:ok, body} -> {:ok, body}
@@ -81,6 +90,24 @@ defmodule Apiary.Artifacts do
       end
     else
       {:error, :invalid_name}
+    end
+  end
+
+  def revision(run) do
+    (run.meta || %{})["report_revision"] ||
+      if(File.regular?(Path.join(dir(run.public_id), "report.md")), do: 1, else: 0)
+  end
+
+  def latest(run) do
+    case read(run, "report.md") do
+      {:ok, body} when body != "" ->
+        {:ok, body}
+
+      _ ->
+        case draft_report(run) do
+          body when is_binary(body) and body != "" -> {:ok, body}
+          _ -> :not_ready
+        end
     end
   end
 
@@ -93,7 +120,24 @@ defmodule Apiary.Artifacts do
     path = dir(run.public_id)
     File.mkdir_p!(path)
     file = Path.join(path, "report.md")
-    File.write!(file, body)
+    version = revision(run)
+
+    if version > 0 do
+      case latest(run) do
+        {:ok, previous} -> File.write!(Path.join(path, "report-v#{version}.md"), previous)
+        :not_ready -> :ok
+      end
+    end
+
+    temporary = file <> ".tmp"
+
+    try do
+      File.write!(temporary, body)
+      File.rename!(temporary, file)
+    after
+      File.rm(temporary)
+    end
+
     [%{name: "report.md", path: file, size: byte_size(body)}]
   end
 
@@ -189,6 +233,17 @@ defmodule Apiary.Artifacts do
     #{body_text}#{verify_section}
     """
     |> String.trim()
+  end
+
+  # A revision's board copy can be outside the recent window. Never archive
+  # the incoming summary as the previous revision when the file is absent.
+  def draft_report(%{meta: %{"report_preview" => true}}), do: nil
+
+  def draft_report(%{meta: %{"report_seq" => seq}} = run) when is_integer(seq) do
+    case Runs.get_message_by_seq(run.id, seq) do
+      %{kind: :summary, sender_key: "orchestra", body: body} -> body
+      _ -> nil
+    end
   end
 
   def draft_report(run) do

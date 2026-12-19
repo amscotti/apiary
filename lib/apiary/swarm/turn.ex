@@ -34,8 +34,12 @@ defmodule Apiary.Swarm.Turn do
   def parse(text) when is_binary(text) do
     case decode(text) do
       {:ok, map} ->
+        raw_say = if is_binary(map["say"]), do: map["say"], else: ""
+
         searches =
-          (clean_queries(map["search"]) ++ clean_queries(dsml_searches(text)))
+          (clean_queries(map["search"]) ++
+             clean_queries(dsml_searches(text)) ++
+             clean_queries(dsml_searches(raw_say)))
           |> Enum.uniq()
 
         say_text = say(map, text)
@@ -64,7 +68,9 @@ defmodule Apiary.Swarm.Turn do
             clean_queries(dsml_searches(text))
           end
 
-        if recovered && (recovered["say"] != nil || recovered["search"] != nil) do
+        if recovered &&
+             (recovered["say"] != nil || recovered["search"] != nil ||
+                recovered["verdicts"] != nil) do
           say_text = say(recovered, text)
 
           %{
@@ -109,10 +115,20 @@ defmodule Apiary.Swarm.Turn do
 
     Enum.find_value(candidates, :error, fn c ->
       case Jason.decode(String.trim(c)) do
-        {:ok, map} when is_map(map) -> {:ok, map}
-        _ -> nil
+        {:ok, map} when is_map(map) ->
+          if turn_map?(map), do: {:ok, map}, else: nil
+
+        _ ->
+          nil
       end
     end)
+  end
+
+  defp turn_map?(map) do
+    Enum.any?(
+      ["say", "search", "verdicts", "kind", "status", "task", "to", "recipients"],
+      &Map.has_key?(map, &1)
+    )
   end
 
   defp slice_object(text) do
@@ -125,11 +141,31 @@ defmodule Apiary.Swarm.Turn do
     end
   end
 
-  defp say(map, fallback) do
+  defp say(map, _fallback) do
     raw =
       case map["say"] do
-        s when is_binary(s) -> s
-        _ -> String.trim(fallback)
+        s when is_binary(s) ->
+          s
+
+        list when is_list(list) ->
+          list
+          |> Enum.flat_map(fn
+            item when is_binary(item) -> [item]
+            item when is_number(item) or is_boolean(item) -> [to_string(item)]
+            _ -> []
+          end)
+          |> Enum.join("\n\n")
+
+        %{} = inner ->
+          cond do
+            is_binary(inner["markdown"]) -> inner["markdown"]
+            is_binary(inner["text"]) -> inner["text"]
+            is_binary(inner["content"]) -> inner["content"]
+            true -> ""
+          end
+
+        _ ->
+          ""
       end
 
     raw
@@ -147,6 +183,9 @@ defmodule Apiary.Swarm.Turn do
       )
     )
     |> then(&Regex.replace(~r/<[^>]*invoke[^>]*>.*?<\/[^>]*invoke>/is, &1, ""))
+    |> then(&Regex.replace(~r/<tool_use\b[^>]*>.*?<\/tool_use>/is, &1, ""))
+    |> then(&Regex.replace(~r/<tool_use\b[^>]*\/>/is, &1, ""))
+    |> then(&Regex.replace(~r/<\/?tool_use\b[^>]*>/is, &1, ""))
     |> then(&Regex.replace(~r/<search[^>]*>.*?<\/search>/is, &1, ""))
     |> then(&Regex.replace(~r/<search_results[^>]*>.*?<\/search_results>/is, &1, ""))
     |> then(&Regex.replace(~r/<\/?[｜|]+DSML[｜|]+[^>]*>/iu, &1, ""))
@@ -194,7 +233,7 @@ defmodule Apiary.Swarm.Turn do
   defp normalize_to(list) when is_list(list) do
     list
     |> Enum.map(&normalize_key/1)
-    |> Enum.reject(&(&1 == ""))
+    |> Enum.reject(&(&1 in [nil, ""]))
     |> Enum.uniq()
   end
 
@@ -296,10 +335,68 @@ defmodule Apiary.Swarm.Turn do
       ~r/<search[^>]*>(.*?)<\/search>/is
     ]
 
-    patterns
-    |> Enum.flat_map(fn pattern -> Regex.scan(pattern, text) end)
-    |> Enum.flat_map(fn [_, body] -> extract_dsml_body(body) end)
+    xml_queries =
+      patterns
+      |> Enum.flat_map(fn pattern -> Regex.scan(pattern, text) end)
+      |> Enum.flat_map(fn [_, body] -> extract_dsml_body(body) end)
+
+    (xml_queries ++ tool_use_searches(text))
     |> Enum.uniq()
+  end
+
+  defp tool_use_searches(text) do
+    paired =
+      Regex.scan(
+        ~r/<tool_use\b([^>]*)name=["'](?:web_)?search["']([^>]*)>(.*?)<\/tool_use>/is,
+        text
+      )
+      |> Enum.flat_map(fn [_, pre, post, inner] ->
+        extract_tool_use_queries(pre <> " " <> post, inner)
+      end)
+
+    self_closing =
+      Regex.scan(
+        ~r/<tool_use\b([^>]*name=["'](?:web_)?search["'][^>]*)\/>/is,
+        text
+      )
+      |> Enum.flat_map(fn [_, attrs] -> extract_tool_use_queries(attrs, "") end)
+
+    paired ++ self_closing
+  end
+
+  defp extract_tool_use_queries(attrs, inner) do
+    inner = String.trim(inner)
+
+    raw_input =
+      case Regex.run(~r/\binput=(["'])(.*)\1\s*$/s, String.trim(attrs)) do
+        [_, _, payload] ->
+          payload
+
+        _ ->
+          case Regex.run(~r/\binput=["']?(\{.*\})/s, attrs) do
+            [_, payload] -> payload
+            _ -> inner
+          end
+      end
+      |> String.replace("&quot;", "\"")
+      |> String.replace("&#39;", "'")
+      |> String.replace("&amp;", "&")
+      |> String.trim()
+
+    cond do
+      raw_input == "" ->
+        []
+
+      match?({:ok, _}, Apiary.Swarm.Plan.extract_json_object(raw_input)) ->
+        {:ok, map} = Apiary.Swarm.Plan.extract_json_object(raw_input)
+
+        (map["queries"] || map["search"] || map["query"] || map["q"])
+        |> List.wrap()
+        |> Enum.flat_map(&extract_query_item/1)
+
+      true ->
+        extract_queries_from_chunk(raw_input)
+    end
   end
 
   defp extract_dsml_body(body) when is_binary(body) do
@@ -388,7 +485,50 @@ defmodule Apiary.Swarm.Turn do
         value -> Map.put(map, "task", value)
       end
 
+    map =
+      case extract_to_field(text) do
+        nil -> map
+        value -> Map.put(map, "to", value)
+      end
+
+    map =
+      case extract_verdicts_field(text) do
+        nil -> map
+        value -> Map.put(map, "verdicts", value)
+      end
+
     if map_size(map) == 0, do: nil, else: map
+  end
+
+  defp extract_to_field(text) do
+    case Regex.run(~r/"to"\s*:\s*(\[[^\]]*\])/s, text) do
+      [_, raw_array] ->
+        case Jason.decode(raw_array) do
+          {:ok, list} when is_list(list) -> list
+          _ -> nil
+        end
+
+      _ ->
+        nil
+    end
+  end
+
+  defp extract_verdicts_field(text) do
+    case Regex.run(~r/"verdicts"\s*:\s*\{([^}]*)/s, text) do
+      [_, inner] ->
+        pairs =
+          Regex.scan(~r/"([a-z0-9_-]+)"\s*:\s*(true|false|"[^"]*")/i, inner)
+          |> Enum.reduce(%{}, fn
+            [_, k, "true"], acc -> Map.put(acc, k, true)
+            [_, k, "false"], acc -> Map.put(acc, k, false)
+            [_, k, quoted], acc -> Map.put(acc, k, String.trim(quoted, "\""))
+          end)
+
+        if map_size(pairs) > 0, do: pairs, else: nil
+
+      _ ->
+        nil
+    end
   end
 
   defp extract_search_field(text) do

@@ -38,7 +38,25 @@ defmodule Apiary.Swarm.RunMonitor do
 
   @impl true
   def init(_opts) do
-    {:ok, %{monitors: %{}, by_run: %{}}}
+    {:ok, %{monitors: %{}, by_run: %{}}, {:continue, :reconcile}}
+  end
+
+  @impl true
+  def handle_continue(:reconcile, state) do
+    if Application.get_env(:apiary, :reconcile_on_boot, true) do
+      try do
+        count = Runs.reconcile_abandoned_runs()
+
+        if count > 0 do
+          Logger.warning("reconciled #{count} abandoned run(s) from an earlier shutdown")
+        end
+      rescue
+        e ->
+          Logger.warning("boot run reconciliation skipped: #{Exception.message(e)}")
+      end
+    end
+
+    {:noreply, state}
   end
 
   @impl true

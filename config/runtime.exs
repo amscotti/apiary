@@ -38,12 +38,14 @@ if config_env() != :test and File.exists?(env_file) do
   end)
 end
 
-if System.get_env("PHX_SERVER") do
-  config :apiary, ApiaryWeb.Endpoint, server: true
-end
+if config_env() != :test do
+  if System.get_env("PHX_SERVER") do
+    config :apiary, ApiaryWeb.Endpoint, server: true
+  end
 
-config :apiary, ApiaryWeb.Endpoint,
-  http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+  config :apiary, ApiaryWeb.Endpoint,
+    http: [port: String.to_integer(System.get_env("PORT", "4000"))]
+end
 
 if config_env() == :dev do
   config :apiary, ApiaryWeb.Endpoint,
@@ -89,61 +91,98 @@ if config_env() == :prod do
     secret_key_base: secret_key_base
 end
 
-parse_pos_int = fn value, default ->
-  case value && Integer.parse(String.trim(value)) do
-    {n, ""} when n > 0 -> n
-    _ -> default
+parse_pos_int = fn name, value, default ->
+  Apiary.Config.parse_pos_int!(name, value, default)
+end
+
+parse_limit = fn name, value ->
+  Apiary.Config.parse_limit!(name, value)
+end
+
+env = fn name ->
+  case String.trim(System.get_env(name, "")) do
+    "" -> nil
+    value -> value
   end
 end
 
-parse_limit = fn value ->
-  case value && String.trim(value) do
-    nil ->
-      :infinity
+json_mode = System.get_env("APIARY_LLM_JSON_MODE") in ["on", "true", "1"]
 
-    "" ->
-      :infinity
+# Supported providers live in Apiary.LLM.Provider; add new ids here when adding one.
+llm_provider =
+  case System.get_env("APIARY_LLM_PROVIDER", "deepseek") do
+    "deepseek" ->
+      :deepseek
 
-    lower when lower in ["0", "infinity", "unlimited"] ->
-      :infinity
+    "openai_compatible" ->
+      :openai_compatible
 
     other ->
-      case Integer.parse(other) do
-        {n, ""} when n > 0 -> n
-        _ -> :infinity
-      end
+      raise "Unknown APIARY_LLM_PROVIDER=#{inspect(other)} (supported: deepseek, openai_compatible)"
   end
-end
 
-llm_key = System.get_env("APIARY_LLM_API_KEY") || System.get_env("DEEPSEEK_API_KEY")
-reasoning_effort = System.get_env("APIARY_REASONING_EFFORT")
-json_mode = System.get_env("APIARY_LLM_JSON_MODE") in ["on", "true", "1"]
+llm_base_url = if url = env.("APIARY_LLM_BASE_URL"), do: String.trim_trailing(url, "/")
+model = env.("APIARY_MODEL")
+
+if config_env() != :test and llm_provider == :openai_compatible and
+     (llm_base_url in [nil, ""] or is_nil(model)) do
+  raise "APIARY_LLM_PROVIDER=openai_compatible requires APIARY_LLM_BASE_URL and APIARY_MODEL"
+end
 
 llm_base =
   [
-    model: System.get_env("APIARY_MODEL") || "deepseek-flash",
-    verifier_model: System.get_env("APIARY_MODEL_VERIFIER"),
-    timeout_ms: parse_pos_int.(System.get_env("APIARY_LLM_TIMEOUT_MS"), 180_000),
-    reasoning_effort:
-      if(is_binary(reasoning_effort) and reasoning_effort != "", do: reasoning_effort),
+    provider: llm_provider,
+    model: model,
+    verifier_model: env.("APIARY_MODEL_VERIFIER"),
+    timeout_ms:
+      parse_pos_int.("APIARY_LLM_TIMEOUT_MS", System.get_env("APIARY_LLM_TIMEOUT_MS"), 180_000),
+    reasoning_effort: env.("APIARY_REASONING_EFFORT"),
     json_mode: json_mode
   ]
 
 if config_env() != :test do
-  config :apiary,
-         :llm,
-         llm_base ++
-           [
-             client: Apiary.LLM.ReqClient,
-             base_url: System.get_env("APIARY_LLM_BASE_URL") || "https://api.deepseek.com/v1",
-             api_key: llm_key
-           ]
+  deepseek_key = env.("DEEPSEEK_API_KEY")
+  llm_key = env.("APIARY_LLM_API_KEY") || if(llm_provider == :deepseek, do: deepseek_key)
+  config :apiary, :llm, llm_base ++ [base_url: llm_base_url, api_key: llm_key]
+
+  # Only the default DeepSeek services may share credentials implicitly.
+  search_base = "https://api.deepseek.com"
+  search_url = String.trim_trailing(env.("APIARY_SEARCH_BASE_URL") || search_base, "/")
+
+  search_key =
+    cond do
+      key = env.("APIARY_SEARCH_API_KEY") ->
+        key
+
+      search_url != search_base ->
+        nil
+
+      deepseek_key ->
+        deepseek_key
+
+      llm_provider == :deepseek and llm_base_url in [nil, search_base, search_base <> "/v1"] ->
+        llm_key
+
+      true ->
+        nil
+    end
 
   config :apiary, :search,
     provider: Apiary.Search.DeepSeek,
-    base_url: System.get_env("APIARY_SEARCH_BASE_URL") || "https://api.deepseek.com",
-    api_key: llm_key,
+    base_url: search_url,
+    api_key: search_key,
     enabled: System.get_env("APIARY_SEARCH", "on") != "off"
+
+  if public_url = env.("APIARY_PUBLIC_URL") do
+    case URI.new(public_url) do
+      {:ok, %URI{scheme: scheme, host: host, userinfo: nil, query: nil, fragment: nil}}
+      when scheme in ["http", "https"] and host not in [nil, ""] ->
+        config :apiary, :public_url, String.trim_trailing(public_url, "/")
+
+      _ ->
+        raise "APIARY_PUBLIC_URL must be an HTTP(S) base URL without credentials, query or fragment"
+    end
+  end
 else
   config :apiary, :llm, llm_base
 end
@@ -165,12 +204,28 @@ if artifacts_root do
   config :apiary, :artifacts_root, artifacts_root
 end
 
+if config_env() != :test do
+  case System.get_env("APIARY_API_TOKEN") do
+    token when is_binary(token) ->
+      trimmed = String.trim(token)
+      if trimmed != "", do: config(:apiary, :api_token, trimmed)
+
+    _ ->
+      :ok
+  end
+end
+
 config :apiary, :limits,
-  max_agents: parse_pos_int.(System.get_env("APIARY_MAX_AGENTS"), 6),
-  max_concurrency: parse_pos_int.(System.get_env("APIARY_MAX_CONCURRENCY"), 6),
-  max_tokens_per_run: parse_limit.(System.get_env("APIARY_MAX_TOKENS_RUN")),
-  max_tokens_per_agent: parse_limit.(System.get_env("APIARY_MAX_TOKENS_AGENT")),
-  max_messages: parse_limit.(System.get_env("APIARY_MAX_MESSAGES")),
-  max_turns_per_agent: parse_limit.(System.get_env("APIARY_MAX_TURNS_AGENT")),
+  max_agents: parse_pos_int.("APIARY_MAX_AGENTS", System.get_env("APIARY_MAX_AGENTS"), 6),
+  max_concurrency:
+    parse_pos_int.("APIARY_MAX_CONCURRENCY", System.get_env("APIARY_MAX_CONCURRENCY"), 6),
+  max_tokens_per_run:
+    parse_limit.("APIARY_MAX_TOKENS_RUN", System.get_env("APIARY_MAX_TOKENS_RUN")),
+  max_tokens_per_agent:
+    parse_limit.("APIARY_MAX_TOKENS_AGENT", System.get_env("APIARY_MAX_TOKENS_AGENT")),
+  max_messages: parse_limit.("APIARY_MAX_MESSAGES", System.get_env("APIARY_MAX_MESSAGES")),
+  max_turns_per_agent:
+    parse_limit.("APIARY_MAX_TURNS_AGENT", System.get_env("APIARY_MAX_TURNS_AGENT")),
   max_reply_depth: 12,
-  max_searches_per_agent: parse_limit.(System.get_env("APIARY_MAX_SEARCHES_AGENT"))
+  max_searches_per_agent:
+    parse_limit.("APIARY_MAX_SEARCHES_AGENT", System.get_env("APIARY_MAX_SEARCHES_AGENT"))

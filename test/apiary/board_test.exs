@@ -117,6 +117,29 @@ defmodule Apiary.BoardTest do
              Board.append("nonexistent-board", "you", %{kind: :question, body: "hello?"})
   end
 
+  test "accepts human and coordinator posts before explicit registration and ranks untrusted above derived" do
+    {:ok, run} =
+      %Apiary.Runs.Run{}
+      |> Apiary.Runs.Run.changeset(%{
+        public_id: "seed" <> Integer.to_string(System.unique_integer([:positive])),
+        prompt: "Preseed test",
+        model: "test"
+      })
+      |> Apiary.Repo.insert()
+
+    start_supervised!(
+      {Apiary.Board.Server, run: run, name: Names.board(run.public_id)},
+      id: :preseed_board
+    )
+
+    assert {:ok, _} = Board.append(run.public_id, "you", %{kind: :question, body: "hello?"})
+    assert {:ok, _} = Board.append(run.public_id, "orchestra", %{kind: :status, body: "booting"})
+
+    assert Apiary.Board.Envelope.derive_taint([:trusted]) == :trusted
+    assert Apiary.Board.Envelope.derive_taint([:trusted, :derived]) == :derived
+    assert Apiary.Board.Envelope.derive_taint([:derived, :untrusted]) == :untrusted
+  end
+
   defp wait_for_new_board(name, old_pid, attempts \\ 100)
 
   defp wait_for_new_board(_name, _old_pid, 0), do: flunk("board did not restart")

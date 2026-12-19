@@ -44,8 +44,9 @@ defmodule Apiary.Board do
   end
 
   @doc """
-  Returns up to `limit` messages after `cursor`. Filters are applied in memory
-  because a run is capped at a few hundred posts; the DB index still bounds the scan.
+  Returns up to `limit` messages after `cursor`. When `kinds` or `filter` is
+  set, scans forward across bounded windows until `limit` matching rows are
+  found or the end of the board is reached.
   """
   def fetch_since(run_id, cursor, opts \\ []) do
     limit = Keyword.get(opts, :limit, 30)
@@ -53,24 +54,75 @@ defmodule Apiary.Board do
     kinds = Keyword.get(opts, :kinds)
     me = Keyword.get(opts, :me)
 
-    query =
-      from m in Message,
-        where: m.run_id == ^run_id and m.seq > ^cursor,
-        order_by: [asc: m.seq],
-        limit: ^(limit * 3)
+    if is_nil(kinds) and filter == :all do
+      selected =
+        Repo.all(
+          from m in Message,
+            where: m.run_id == ^run_id and m.seq > ^cursor,
+            order_by: [asc: m.seq],
+            limit: ^limit
+        )
 
-    messages = Repo.all(query)
+      new_cursor = selected |> List.last() |> then(&if(&1, do: &1.seq, else: cursor))
+      {selected, new_cursor}
+    else
+      window = max(limit * 3, 50)
+      scan_since(run_id, cursor, cursor, limit, window, filter, kinds, me, [])
+    end
+  end
 
-    messages =
-      Enum.filter(messages, fn m ->
-        kind_ok = is_nil(kinds) or m.kind in kinds
-        filter_ok = filter_message(m, filter, me)
-        kind_ok and filter_ok
-      end)
+  defp scan_since(run_id, initial_cursor, scan_cursor, limit, window, filter, kinds, me, acc) do
+    rows =
+      Repo.all(
+        from m in Message,
+          where: m.run_id == ^run_id and m.seq > ^scan_cursor,
+          order_by: [asc: m.seq],
+          limit: ^window
+      )
 
-    selected = Enum.take(messages, limit)
-    new_cursor = selected |> List.last() |> then(&if(&1, do: &1.seq, else: cursor))
-    {selected, new_cursor}
+    if rows == [] do
+      selected = acc |> Enum.reverse() |> Enum.take(limit)
+
+      next_cursor =
+        if selected != [],
+          do: List.last(selected).seq,
+          else: max(initial_cursor, scan_cursor)
+
+      {selected, next_cursor}
+    else
+      matched =
+        Enum.filter(rows, fn m ->
+          kind_ok = is_nil(kinds) or m.kind in kinds
+          filter_ok = filter_message(m, filter, me)
+          kind_ok and filter_ok
+        end)
+
+      next_acc = Enum.reverse(matched) ++ acc
+      last_row_seq = List.last(rows).seq
+
+      if length(next_acc) >= limit or length(rows) < window do
+        selected = next_acc |> Enum.reverse() |> Enum.take(limit)
+
+        next_cursor =
+          if selected != [],
+            do: List.last(selected).seq,
+            else: max(initial_cursor, last_row_seq)
+
+        {selected, next_cursor}
+      else
+        scan_since(
+          run_id,
+          initial_cursor,
+          last_row_seq,
+          limit,
+          window,
+          filter,
+          kinds,
+          me,
+          next_acc
+        )
+      end
+    end
   end
 
   defp filter_message(_m, :all, _me), do: true

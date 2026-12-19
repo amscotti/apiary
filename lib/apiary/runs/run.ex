@@ -29,6 +29,12 @@ defmodule Apiary.Runs.Run do
   def statuses, do: @statuses
   def modes, do: @modes
 
+  def active_seconds(run, now \\ DateTime.utc_now()) do
+    total = DateTime.diff(run.completed_at || now, run.inserted_at, :microsecond)
+    idle = (run.meta || %{})["idle_us"] || 0
+    div(max(0, total - idle), 1_000_000)
+  end
+
   def changeset(run, attrs) do
     run
     |> cast(attrs, [:public_id, :prompt, :title, :status, :mode, :model, :error, :meta])
@@ -49,7 +55,15 @@ defmodule Apiary.Runs.Run do
         put_change(changeset, :completed_at, DateTime.utc_now())
 
       :running ->
-        put_change(changeset, :completed_at, nil)
+        changeset = put_change(changeset, :completed_at, nil)
+
+        if completed = changeset.data.completed_at do
+          idle = max(0, DateTime.diff(DateTime.utc_now(), completed, :microsecond))
+          meta = Map.update(get_field(changeset, :meta) || %{}, "idle_us", idle, &(&1 + idle))
+          put_change(changeset, :meta, meta)
+        else
+          changeset
+        end
 
       _ ->
         changeset

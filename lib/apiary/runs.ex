@@ -9,6 +9,9 @@ defmodule Apiary.Runs do
   alias Apiary.Repo
   alias Apiary.Runs.{Agent, Message, Run, Task}
 
+  @terminal [:complete, :failed, :capped, :stopped]
+  @history_size 20
+
   @doc "Creates the run row and starts its Conductor under the dynamic supervisor."
   def start_run(prompt, opts \\ []) do
     prompt = String.trim(prompt)
@@ -20,7 +23,7 @@ defmodule Apiary.Runs do
         public_id: short_id(),
         prompt: prompt,
         title: title_from(prompt),
-        model: Keyword.get(opts, :model) || llm_config(:model, "deepseek-flash"),
+        model: Keyword.get(opts, :model) || Apiary.LLM.default_model(),
         mode: Keyword.get(opts, :mode, :live)
       }
 
@@ -41,10 +44,60 @@ defmodule Apiary.Runs do
     end
   end
 
-  defp start_conductor(run) do
-    spec = {Apiary.Swarm.RunSupervisor, run: run}
+  defp start_conductor(run, opts \\ []) do
+    spec = {Apiary.Swarm.RunSupervisor, Keyword.put(opts, :run, run)}
 
     DynamicSupervisor.start_child(Apiary.RunSupervisor, spec)
+  end
+
+  @doc """
+  Restarts the per-run supervision tree for a completed run whose processes
+  were reaped (or stopped at server restart) so follow-up messages can run.
+  """
+  def resume_run(%Run{public_id: public_id}), do: resume_run(public_id)
+
+  def resume_run(public_id) when is_binary(public_id) do
+    Registry.lock(Apiary.RunRegistry, public_id, fn -> resume_locked(public_id) end)
+  end
+
+  defp resume_locked(public_id) do
+    case get_run_by_public_id(public_id) do
+      nil ->
+        {:error, :not_found}
+
+      fresh ->
+        cond do
+          Registry.lookup(Apiary.RunRegistry, fresh.public_id) != [] and
+              Apiary.Board.alive?(fresh.public_id) ->
+            {:ok, fresh}
+
+          fresh.status == :complete ->
+            case start_conductor(fresh, resume: true) do
+              {:ok, _pid} ->
+                await_conductor_ready(fresh.public_id)
+                {:ok, fresh}
+
+              {:error, {:already_started, _pid}} ->
+                await_conductor_ready(fresh.public_id)
+                {:ok, fresh}
+
+              {:error, reason} ->
+                {:error, reason}
+            end
+
+          true ->
+            {:error, {:not_resumable, fresh.status}}
+        end
+    end
+  end
+
+  defp await_conductor_ready(public_id) do
+    try do
+      _ = GenServer.call(Apiary.Swarm.Names.conductor(public_id), :state, 5_000)
+      :ok
+    catch
+      :exit, _ -> :ok
+    end
   end
 
   def terminate_supervisor(public_id) when is_binary(public_id) do
@@ -97,6 +150,23 @@ defmodule Apiary.Runs do
     finalize_abandoned_run(run, :failed, reason)
   end
 
+  @doc """
+  Marks any `:planning` or `:running` runs with no live coordinator process
+  as `:failed`. Called once on server boot so runs interrupted by an unexpected
+  shutdown do not remain stuck active.
+  """
+  def reconcile_abandoned_runs do
+    runs =
+      Repo.all(from r in Run, where: r.status in [:planning, :running])
+      |> Enum.filter(&(Registry.lookup(Apiary.RunRegistry, &1.public_id) == []))
+
+    Enum.each(runs, fn run ->
+      finalize_abandoned_run(run, :failed, "Run was interrupted when the server stopped.")
+    end)
+
+    length(runs)
+  end
+
   defp finalize_abandoned_run(%Run{} = run, status, reason) do
     set_status(run, status, %{error: reason})
 
@@ -109,7 +179,7 @@ defmodule Apiary.Runs do
     |> Repo.update_all(set: [status: agent_target, current_activity: activity])
 
     from(t in Task,
-      where: t.run_id == ^run.id and t.status in [:pending, :ready, :running]
+      where: t.run_id == ^run.id and t.status in [:pending, :ready, :running, :awaiting_verify]
     )
     |> Repo.update_all(set: [status: :blocked])
 
@@ -139,7 +209,81 @@ defmodule Apiary.Runs do
   end
 
   def list_runs(limit \\ 20) do
-    Repo.all(from r in Run, order_by: [desc: r.inserted_at], limit: ^limit)
+    Repo.all(from r in Run, order_by: [desc: r.inserted_at, desc: r.id], limit: ^limit)
+  end
+
+  @doc "One page of recent runs, matching literal text in the title, prompt or public id."
+  def history(search, page) do
+    query =
+      case String.trim(search) do
+        "" ->
+          Run
+
+        term ->
+          from r in Run,
+            where:
+              fragment("instr(lower(?), lower(?)) > 0", r.title, ^term) or
+                fragment("instr(lower(?), lower(?)) > 0", r.prompt, ^term) or
+                fragment("instr(lower(?), lower(?)) > 0", r.public_id, ^term)
+      end
+
+    total = Repo.aggregate(query, :count)
+    pages = max(1, ceil(total / @history_size))
+    page = page |> max(1) |> min(pages)
+
+    runs =
+      Repo.all(
+        from r in query,
+          order_by: [desc: r.inserted_at, desc: r.id],
+          limit: @history_size,
+          offset: ^((page - 1) * @history_size)
+      )
+
+    %{runs: runs, page: page, pages: pages, total: total}
+  end
+
+  def deletable?(%Run{public_id: id, status: status}) do
+    status in @terminal and Regex.match?(~r/\A[a-zA-Z0-9_-]+\z/, id) and
+      Enum.all?([{:sup, id}, id, {:board, id}, {:agents, id}], fn key ->
+        Registry.lookup(Apiary.RunRegistry, key) == []
+      end)
+  end
+
+  @doc "Delete only an unchanged, terminal run whose supervision tree has shut down."
+  def delete_run(%Run{} = run) do
+    # A completed run can be resumed before its status changes. Serialize the
+    # registry check and conditional delete with the entire resume operation.
+    Registry.lock(Apiary.RunRegistry, run.public_id, fn ->
+      if deletable?(run) do
+        Repo.transact(fn ->
+          query =
+            from r in Run,
+              where: r.id == ^run.id and r.public_id == ^run.public_id,
+              where: r.status in @terminal and r.updated_at == ^run.updated_at
+
+          # Foreign keys cascade to agents, checkpoints, messages and tasks.
+          case Repo.delete_all(query) do
+            {1, _} -> delete_artifacts(run)
+            {0, _} -> {:error, :stale}
+          end
+        end)
+      else
+        {:error, :active}
+      end
+    end)
+  end
+
+  defp delete_artifacts(run) do
+    path = Apiary.Artifacts.dir(run.public_id)
+
+    # Refuse unexpected files and links in place of the run directory.
+    with {:ok, %{type: :directory}} <- File.lstat(path),
+         {:ok, _} <- File.rm_rf(path) do
+      {:ok, run}
+    else
+      {:error, :enoent} -> {:ok, run}
+      _ -> {:error, :artifacts}
+    end
   end
 
   def list_messages(run_id, limit \\ 200) do
@@ -191,6 +335,19 @@ defmodule Apiary.Runs do
       from(r in Run, where: r.id == ^run_id),
       inc: [tokens_in: tokens_in, tokens_out: tokens_out]
     )
+  end
+
+  def add_agent_tokens(agent, usage, estimated?) do
+    # Steering and synthesis can both charge the coordinator. Don't overwrite
+    # a newer total with the snapshot from before the request.
+    Repo.update_all(
+      from(a in Agent, where: a.id == ^agent.id),
+      inc: [tokens_in: usage.tokens_in, tokens_out: usage.tokens_out]
+    )
+
+    if estimated? && agent.meta["usage_estimated"] != true do
+      update_agent(agent, %{meta: Map.put(agent.meta || %{}, "usage_estimated", true)})
+    end
   end
 
   def increment_messages(run_id) do
@@ -264,9 +421,5 @@ defmodule Apiary.Runs do
     |> String.replace(~r/\s+/, " ")
     |> String.slice(0, 72)
     |> String.trim()
-  end
-
-  defp llm_config(key, default) do
-    Application.get_env(:apiary, :llm, []) |> Keyword.get(key, default)
   end
 end

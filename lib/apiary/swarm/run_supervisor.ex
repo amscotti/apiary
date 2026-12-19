@@ -21,16 +21,20 @@ defmodule Apiary.Swarm.RunSupervisor do
 
   def start_link(opts) do
     run = Keyword.fetch!(opts, :run)
-    Supervisor.start_link(__MODULE__, run, name: Names.run_supervisor(run.public_id))
+    Supervisor.start_link(__MODULE__, opts, name: Names.run_supervisor(run.public_id))
   end
 
   @impl true
-  def init(run) do
+  def init(opts) do
+    run = Keyword.fetch!(opts, :run)
+    resume? = Keyword.get(opts, :resume, false)
+
     children = [
       {Apiary.Board.Server, run: run, name: Names.board(run.public_id), restart: :permanent},
       {DynamicSupervisor, name: Names.agent_supervisor(run.public_id), strategy: :one_for_one},
       {Apiary.Swarm.Conductor,
        run: run,
+       resume: resume?,
        name: Names.conductor(run.public_id),
        board: Names.board(run.public_id),
        agent_supervisor: Names.agent_supervisor(run.public_id)}

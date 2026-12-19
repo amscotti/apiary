@@ -16,5 +16,10 @@ if grep -RIn 'Req\.' lib/apiary --exclude-dir=llm --exclude-dir=search 2>/dev/nu
   status=1
 fi
 
+if grep -RIn 'get_env(:apiary, :llm' lib --exclude-dir=llm 2>/dev/null | grep -v 'lib/apiary/secrets.ex'; then
+  echo "LLM config read outside lib/apiary/llm" >&2
+  status=1
+fi
+
 [ "$status" -eq 0 ] && echo "layer checks passed"
 exit "$status"

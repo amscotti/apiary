@@ -1,10 +1,12 @@
 defmodule Apiary.Swarm.Budget do
   @moduledoc """
   Soft limits, tracked for telemetry. Token, turn, search and message budgets
-  default to unlimited (`:infinity`) so work is not abandoned on a counter.
-  An operator may set `APIARY_MAX_*` to an integer to re-enable a hard cap;
-  only then will the predicates return true.
+  default to unlimited (`:infinity`). Check again at the point of use:
+  search continuations, retries and synthesis all consume tokens. Input
+  usage and concurrent requests can exceed the remaining allowance.
   """
+
+  alias Apiary.{LLM, Runs}
 
   @type limit_key ::
           :max_agents
@@ -20,6 +22,57 @@ defmodule Apiary.Swarm.Budget do
   @type limits :: [{limit_key(), cap()}]
 
   @max_searches_per_turn 4
+
+  def complete(run, request) do
+    key = get_in(request, [:agent, :key]) || "orchestra"
+    preflight = fn -> allowance(run.id, key, request.max_tokens) end
+
+    on_retry = fn reason, attempt, retries, delay ->
+      Apiary.Board.append(run.public_id, key, %{
+        kind: :status,
+        body:
+          "#{LLM.Error.describe(reason) || "Request failed"}. Retry #{attempt}/#{retries} in #{delay} ms."
+      })
+    end
+
+    with {:ok, limit} <- preflight.(),
+         request =
+           Map.merge(request, %{max_tokens: limit, preflight: preflight, on_retry: on_retry}),
+         {:ok, %{usage: usage} = response} <- LLM.complete(run, request) do
+      Runs.add_tokens(run.id, usage.tokens_in, usage.tokens_out)
+
+      if agent = Runs.get_agent(run.id, key) do
+        Runs.add_agent_tokens(agent, usage, usage[:estimated] || run.mode == :demo)
+      end
+
+      {:ok, response}
+    end
+  end
+
+  defp allowance(run_id, key, max_tokens) do
+    current = Runs.get_run!(run_id)
+    agent = Runs.get_agent(run_id, key)
+
+    cond do
+      run_exhausted?(current) or messages_exhausted?(current) ->
+        {:error, :run_cap}
+
+      agent && agent_exhausted?(agent) ->
+        {:error, :agent_cap}
+
+      true ->
+        limit =
+          max_tokens
+          |> remaining(current, get(:max_tokens_per_run))
+          |> remaining(agent, get(:max_tokens_per_agent))
+
+        {:ok, limit}
+    end
+  end
+
+  defp remaining(limit, nil, _), do: limit
+  defp remaining(limit, _, :infinity), do: limit
+  defp remaining(limit, stats, cap), do: min(limit, cap - stats.tokens_in - stats.tokens_out)
 
   @spec limits() :: limits()
   def limits do

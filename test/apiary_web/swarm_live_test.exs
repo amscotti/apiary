@@ -19,13 +19,32 @@ defmodule ApiaryWeb.SwarmLiveTest do
 
     view |> element("#toggle-demo-btn") |> render_click()
 
+    assert has_element?(view, "#demo-scenario", Apiary.LLM.Scripted.example_prompt())
+
     view
-    |> form("form[phx-submit='start']", %{prompt: "Test the swarm"})
+    |> form("#start-run-form")
     |> render_submit()
 
     path = assert_patch(view)
     public_id = Path.basename(path)
     on_exit(fn -> Runs.stop_run(public_id) end)
+    Phoenix.PubSub.subscribe(Apiary.PubSub, Apiary.Board.topic(public_id))
+    run = Runs.get_run_by_public_id!(public_id)
+    assert run.prompt == Apiary.LLM.Scripted.example_prompt()
+    if run.status != :complete, do: assert_receive({:run_status, %{status: :complete}}, 5_000)
+    assert has_element?(view, "#run-demo-label", "Scripted demo")
+    assert has_element?(view, "#token-usage", "Est.")
+    assert has_element?(view, "#report-ready-banner", "Scripted report v1")
+    view |> element("#banner-read-report-btn") |> render_click()
+    assert has_element?(view, "#report-label", "Scripted report v1")
+    view |> element("#close-inspector-btn") |> render_click()
+    view |> element("#demo-followup-btn") |> render_click()
+    assert_receive {:run_status, %{status: :running}}, 5_000
+    assert_receive {:message, %{kind: :summary, meta: %{"report_revision" => 2}}}, 5_000
+    assert_receive {:run_status, %{status: :complete}}, 5_000
+    view |> element("#header-report-btn") |> render_click()
+    assert has_element?(view, "#report-label", "Scripted report v2")
+    assert has_element?(view, "#report-archives a[download]", "report-v1.md")
   end
 
   test "run view renders existing board posts", %{conn: conn} do
@@ -389,6 +408,193 @@ defmodule ApiaryWeb.SwarmLiveTest do
     html = render(view)
     assert html =~ "20000"
     refute html =~ "%{count}"
+  end
+
+  test "completed run with reaped board keeps composer active and resumes on submit", %{
+    conn: conn
+  } do
+    {:ok, run} =
+      %Run{}
+      |> Run.changeset(%{
+        public_id: "compui01",
+        prompt: "Completed run follow-up",
+        model: "test",
+        mode: :demo,
+        status: :complete,
+        meta: %{"goal" => "Test resume from UI", "done_looks_like" => "Updated summary"}
+      })
+      |> Repo.insert()
+
+    {:ok, _} =
+      Runs.create_agent(run.id, %{
+        key: "scout",
+        name: "Scout",
+        role: :worker,
+        model: "test",
+        status: :done,
+        current_activity: "Run complete"
+      })
+
+    {:ok, _} =
+      Runs.create_task(run.id, %{
+        key: "research",
+        title: "Gather evidence",
+        status: :done,
+        assignee_key: "scout"
+      })
+
+    {:ok, _} =
+      Runs.create_agent(run.id, %{
+        key: "verifier",
+        name: "Vera",
+        role: :verifier,
+        model: "test",
+        status: :done
+      })
+
+    {:ok, _} =
+      Runs.create_task(run.id, %{
+        key: "verify",
+        title: "Review evidence",
+        status: :done,
+        assignee_key: "verifier",
+        depends_on: ["research"]
+      })
+
+    on_exit(fn -> Runs.stop_run(run.public_id) end)
+
+    refute Apiary.Board.alive?(run.public_id)
+    Phoenix.PubSub.subscribe(Apiary.PubSub, Apiary.Board.topic(run.public_id))
+
+    {:ok, view, _html} = live(conn, ~p"/runs/#{run.public_id}")
+
+    assert has_element?(view, "#composer-input:not([disabled])")
+    refute has_element?(view, "#guidance-closed-note")
+
+    view
+    |> form("#steer-swarm-form", %{body: "Focus on newer options"})
+    |> render_submit()
+
+    assert_push_event(view, "clear_composer", %{})
+    assert Apiary.Board.alive?(run.public_id)
+    assert_receive {:run_status, %{status: :complete}}, 5_000
+    assert Enum.any?(Runs.list_messages(run.id), &(&1.body =~ "Focus on newer options"))
+  end
+
+  test "signal highlight toggles, title updates, and aria-pressed booleans",
+       %{conn: conn} do
+    {:ok, landing_view, landing_html} = live(conn, ~p"/")
+    refute landing_html =~ "data-suffix"
+    assert has_element?(landing_view, "#toggle-demo-btn[aria-pressed='false']")
+    landing_view |> element("#toggle-demo-btn") |> render_click()
+    assert has_element?(landing_view, "#toggle-demo-btn[aria-pressed='true']")
+
+    {:ok, run} =
+      %Run{}
+      |> Run.changeset(%{
+        public_id: "uipolish1",
+        prompt: "UI polish test",
+        model: "test",
+        status: :running
+      })
+      |> Repo.insert()
+
+    {:ok, _} =
+      Runs.create_agent(run.id, %{
+        key: "scout",
+        name: "Scout",
+        role: :worker,
+        model: "test",
+        status: :working
+      })
+
+    {:ok, _} =
+      %Message{}
+      |> Message.changeset(%{
+        run_id: run.id,
+        seq: 1,
+        sender_key: "scout",
+        sender_name: "Scout",
+        kind: :answer,
+        body: "Highlight test signal body."
+      })
+      |> Repo.insert()
+
+    {:ok, view, _html} = live(conn, ~p"/runs/#{run.public_id}")
+
+    refute has_element?(view, "#signal-1.bg-accent-soft\\/40")
+    view |> element("#signal-1") |> render_click()
+    assert has_element?(view, "#signal-1.bg-accent-soft\\/40")
+
+    view |> element("#close-inspector-btn") |> render_click()
+    refute has_element?(view, "#signal-1.bg-accent-soft\\/40")
+
+    send(view.pid, {:run_status, %{status: :running, title: "Updated Swarm Name"}})
+    _ = :sys.get_state(view.pid)
+    assert page_title(view) == "Updated Swarm Name · Apiary"
+  end
+
+  test "a missing provider is explicit and demo mode needs no credentials", %{conn: conn} do
+    previous = Application.fetch_env!(:apiary, :llm)
+    on_exit(fn -> Application.put_env(:apiary, :llm, previous) end)
+    Application.put_env(:apiary, :llm, provider: :deepseek, api_key: "")
+    {:ok, view, _} = live(conn, ~p"/")
+    assert has_element?(view, "#provider-needed")
+    view |> element("#toggle-demo-btn") |> render_click()
+    refute has_element?(view, "#provider-needed")
+    assert has_element?(view, "#demo-scenario")
+  end
+
+  test "one pending review does not hide active research or count exceptions as verified", %{
+    conn: conn
+  } do
+    run =
+      Repo.insert!(
+        Run.changeset(%Run{}, %{
+          public_id: "stages01",
+          prompt: "Review",
+          model: "test",
+          status: :running
+        })
+      )
+
+    for {key, status, meta} <- [
+          {"early", :awaiting_verify, %{}},
+          {"late", :running, %{}},
+          {"partial", :done, %{"verified_with_caveats" => true}},
+          {"rejected", :done, %{"verification" => "unverified"}}
+        ] do
+      {:ok, _} =
+        Runs.create_task(run.id, %{
+          key: key,
+          title: key,
+          status: status,
+          assignee_key: key,
+          result_seq: 1,
+          meta: meta
+        })
+    end
+
+    Repo.insert!(
+      Message.changeset(%Message{}, %{
+        run_id: run.id,
+        seq: 1,
+        sender_key: "orchestra",
+        sender_name: "Orion",
+        kind: :summary,
+        body: "First version"
+      })
+    )
+
+    {:ok, view, _} = live(conn, ~p"/runs/#{run.public_id}")
+    assert has_element?(view, "#observatory-header[data-stage=research]")
+    assert has_element?(view, "#task-spans", "0/4 verified")
+    assert has_element?(view, "#task-span-partial", "Accepted with caveats")
+    assert has_element?(view, "#task-span-rejected", "Unverified")
+    refute has_element?(view, "#report-ready-banner")
+    assert has_element?(view, "#header-report-btn", "Previous report")
+    view |> element("#header-report-btn") |> render_click()
+    assert has_element?(view, "#report-label", "Previous report v1")
   end
 
   defp page_title_text(html) do

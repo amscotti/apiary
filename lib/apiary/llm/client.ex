@@ -1,10 +1,21 @@
 defmodule Apiary.LLM.Client do
   @moduledoc """
   Provider boundary. Anything implementing this behaviour can drive an agent:
-  the real OpenAI-compatible client, the scripted demo model, or a test double.
+  a registered provider (`Apiary.LLM.Provider`), the scripted demo model, or a
+  test double.
+
+  The active client is `config :apiary, :llm, client: Module` when set (tests and
+  harnesses use this override), otherwise the module registered for
+  `config :apiary, :llm, provider: id`.
   """
 
-  @type usage :: %{tokens_in: non_neg_integer(), tokens_out: non_neg_integer()}
+  alias Apiary.LLM.{Config, Provider}
+
+  @type usage :: %{
+          required(:tokens_in) => non_neg_integer(),
+          required(:tokens_out) => non_neg_integer(),
+          optional(:estimated) => true
+        }
   @type result :: %{
           text: String.t(),
           reasoning: String.t(),
@@ -16,8 +27,7 @@ defmodule Apiary.LLM.Client do
               {:ok, result()} | {:error, term()}
 
   def impl do
-    Application.get_env(:apiary, :llm, [])
-    |> Keyword.get(:client, Apiary.LLM.ReqClient)
+    Config.get(:client) || Provider.module(Config.provider())
   end
 
   @doc "Demo runs always use the scripted model, whatever the environment says."

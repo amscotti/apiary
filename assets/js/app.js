@@ -39,6 +39,10 @@ const AutoGrow = {
     }
     this.el.addEventListener("input", this.resize)
     this.el.addEventListener("keydown", this.onKeyDown)
+    this.handleEvent("clear_composer", () => {
+      this.el.value = ""
+      this.resize()
+    })
     this.resize()
   },
   updated() { this.resize() },
@@ -93,9 +97,19 @@ const InspectorDialog = {
   },
   syncOpen() {
     const shouldOpen = this.el.dataset.open === "true"
-    if (shouldOpen && !this.el.open) {
-      this.el.showModal()
-    } else if (!shouldOpen && this.el.open) {
+    const isModal = this.el.matches(":modal")
+
+    if (shouldOpen) {
+      if (!isModal) {
+        if (this.el.open) this.el.close()
+        try {
+          this.el.showModal()
+        } catch (err) {
+          if (err && err.name !== "InvalidStateError") throw err
+        }
+      }
+    } else if (this.el.open || isModal) {
+      if (!this.el.open) this.el.setAttribute("open", "")
       this.el.close()
     }
   }
@@ -164,11 +178,52 @@ const LocalTime = {
   }
 }
 
+const RelativeTime = {
+  mounted() {
+    this.format()
+    this.timer = window.setInterval(() => this.format(), 15000)
+  },
+  updated() {
+    this.format()
+  },
+  destroyed() {
+    if (this.timer) window.clearInterval(this.timer)
+  },
+  format() {
+    const raw = this.el.getAttribute("datetime")
+    if (!raw) return
+    const ts = Date.parse(raw)
+    if (Number.isNaN(ts)) return
+    const diff = Math.max(0, Math.floor((Date.now() - ts) / 1000))
+    let label = "now"
+    if (diff >= 86400) label = `${Math.floor(diff / 86400)}d`
+    else if (diff >= 3600) label = `${Math.floor(diff / 3600)}h`
+    else if (diff >= 60) label = `${Math.floor(diff / 60)}m`
+    else if (diff >= 10) label = `${diff}s`
+    this.el.textContent = label
+  }
+}
+
 const csrfToken = document.querySelector("meta[name='csrf-token']").getAttribute("content")
 const liveSocket = new LiveSocket("/live", Socket, {
   longPollFallbackMs: 2500,
   params: {_csrf_token: csrfToken},
-  hooks: {...colocatedHooks, AutoGrow, InspectorDialog, KeyNav, LocalTime},
+  hooks: {...colocatedHooks, AutoGrow, InspectorDialog, KeyNav, LocalTime, RelativeTime},
+  dom: {
+    onBeforeElUpdated(from, to) {
+      if (from.tagName === "DIALOG") {
+        const shouldOpen = to.dataset && to.dataset.open === "true"
+        const isModal = from.matches(":modal")
+        if (shouldOpen && (from.open || isModal)) {
+          to.setAttribute("open", "")
+        } else if (!shouldOpen && (from.open || isModal)) {
+          from.dataset.open = "false"
+          if (!from.open) from.setAttribute("open", "")
+          from.close()
+        }
+      }
+    }
+  },
 })
 
 // Show progress bar on live navigation and form submits

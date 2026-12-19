@@ -32,10 +32,10 @@ defmodule Apiary.Swarm.Plan do
 
   @spec parse(String.t(), pos_integer()) ::
           {:ok, t(), task_spec()} | {:error, [String.t()]}
-  def parse(text, max_agents \\ 6) do
-    with {:ok, json} <- extract_json_object(text),
+  def parse(text, max_agents \\ @max_tasks) do
+    with {:ok, json} <- extract_plan_json(text),
          {:ok, tasks} <- fetch_tasks(json),
-         {:ok, tasks} <- normalize_tasks(tasks, min(max_agents, @max_tasks)),
+         {:ok, tasks} <- normalize_tasks(tasks, max_agents),
          :ok <- validate_keys(tasks),
          :ok <- validate_deps(tasks) do
       {verifier_tasks, worker_tasks} = Enum.split_with(tasks, &(&1.agent == "verifier"))
@@ -61,9 +61,7 @@ defmodule Apiary.Swarm.Plan do
             synthetic_verifier_task(covers, used_keys)
         end
 
-      if worker_tasks == [] do
-        {:error, ["plan has no worker tasks"]}
-      else
+      with :ok <- validate_final_graph(worker_tasks, verify_task) do
         {:ok,
          %__MODULE__{
            swarm_name: clean(json["swarm_name"], "Untitled swarm", 48),
@@ -75,6 +73,84 @@ defmodule Apiary.Swarm.Plan do
       end
     end
   end
+
+  @doc """
+  Normalizes and validates optional follow-up worker tasks against existing run
+  tasks and agent budget, ensuring unique keys, valid dependencies, and acyclicity.
+  """
+  @spec normalize_followup_tasks([map()], [map()], pos_integer()) :: [task_spec()]
+  def normalize_followup_tasks(raw_tasks, existing_tasks, max_agents \\ @max_tasks)
+
+  def normalize_followup_tasks(raw_tasks, existing_tasks, max_agents)
+      when is_list(raw_tasks) and is_list(existing_tasks) do
+    existing_keys = MapSet.new(Enum.map(existing_tasks, & &1.key))
+    existing_workers = Enum.count(existing_tasks, &(&1.assignee_key != "verifier"))
+    slots = max(0, max_agents - existing_workers)
+
+    candidates =
+      raw_tasks
+      |> Enum.map(&normalize_task/1)
+      |> Enum.reject(fn spec ->
+        is_nil(spec) or
+          spec.agent == "verifier" or
+          spec.key in @reserved_keys or
+          not Regex.match?(@key_re, spec.key) or
+          not Regex.match?(@key_re, spec.agent) or
+          MapSet.member?(existing_keys, spec.key)
+      end)
+      |> Enum.uniq_by(& &1.key)
+      |> Enum.take(slots)
+
+    allowed_keys = Enum.reduce(candidates, existing_keys, &MapSet.put(&2, &1.key))
+
+    sanitized =
+      Enum.map(candidates, fn spec ->
+        deps =
+          spec.depends_on
+          |> Enum.filter(&(&1 != spec.key and MapSet.member?(allowed_keys, &1)))
+          |> Enum.reject(&dep_verifier?(&1, existing_tasks))
+
+        %{spec | depends_on: deps}
+      end)
+
+    existing_graph =
+      existing_tasks
+      |> Enum.reject(&(&1.assignee_key == "verifier"))
+      |> Enum.map(&%{key: &1.key, depends_on: List.wrap(&1.depends_on || [])})
+
+    case detect_cycle(existing_graph ++ sanitized, MapSet.new()) do
+      :ok -> sanitized
+      {:error, _} -> Enum.map(sanitized, &%{&1 | depends_on: []})
+    end
+  end
+
+  def normalize_followup_tasks(_, _, _), do: []
+
+  defp dep_verifier?(key, existing_tasks) do
+    Enum.any?(existing_tasks, &(&1.key == key and &1.assignee_key == "verifier"))
+  end
+
+  defp extract_plan_json(text) when is_binary(text) do
+    stripped = text |> String.trim() |> strip_code_fence()
+
+    candidates =
+      Enum.uniq([stripped] ++ slice_balanced_objects(stripped) ++ [String.trim(text)])
+
+    decoded =
+      Enum.flat_map(candidates, fn candidate ->
+        case Jason.decode(String.trim(candidate)) do
+          {:ok, map} when is_map(map) -> [map]
+          _ -> []
+        end
+      end)
+
+    case Enum.find(decoded, &Map.has_key?(&1, "tasks")) || List.first(decoded) do
+      nil -> {:error, ["no JSON object found"]}
+      map -> {:ok, map}
+    end
+  end
+
+  defp extract_plan_json(_), do: {:error, ["no JSON object found"]}
 
   @doc "Extracts the first valid JSON object from model output, stripping any outer code fence."
   @spec extract_json_object(String.t()) :: {:ok, map()} | {:error, [String.t()]}
@@ -209,7 +285,12 @@ defmodule Apiary.Swarm.Plan do
         title: clean(task["title"], key, 80),
         owns: string_list(task["owns"]),
         must_not_touch: string_list(task["must_not_touch"]),
-        done: clean(task["done"] || task["done_criteria"], "", 300),
+        done:
+          clean(
+            task["done"] || task["done_criteria"],
+            "Complete the assigned deliverable with cited evidence.",
+            300
+          ),
         depends_on: normalize_deps(task["depends_on"])
       }
     end
@@ -230,8 +311,10 @@ defmodule Apiary.Swarm.Plan do
 
   defp validate_keys(tasks) do
     keys = Enum.map(tasks, & &1.key)
+    agents = Enum.map(tasks, & &1.agent)
     dupes = keys -- Enum.uniq(keys)
     bad = Enum.reject(keys, &Regex.match?(@key_re, &1))
+    bad_agents = agents |> Enum.reject(&Regex.match?(@key_re, &1)) |> Enum.uniq()
     reserved = Enum.filter(keys, &(&1 in @reserved_keys))
 
     cond do
@@ -241,11 +324,30 @@ defmodule Apiary.Swarm.Plan do
       bad != [] ->
         {:error, ["invalid task keys: #{Enum.join(bad, ", ")}"]}
 
+      bad_agents != [] ->
+        {:error, ["invalid agent handles: #{Enum.join(bad_agents, ", ")}"]}
+
       reserved != [] ->
         {:error, ["reserved task keys: #{Enum.join(Enum.uniq(reserved), ", ")}"]}
 
       true ->
         :ok
+    end
+  end
+
+  defp validate_final_graph([], _verifier), do: {:error, ["plan has no worker tasks"]}
+
+  defp validate_final_graph(workers, verifier) do
+    # Replacing verifier dependencies can introduce a cycle, and collapsing
+    # multiple verifier tasks can leave a previously valid edge dangling.
+    tasks = workers ++ [verifier]
+
+    case Enum.find(workers, &(verifier.key in &1.depends_on)) do
+      nil ->
+        with :ok <- validate_keys(tasks), do: validate_deps(tasks)
+
+      worker ->
+        {:error, ["worker #{worker.key} cannot depend on verifier #{verifier.key}"]}
     end
   end
 
@@ -297,18 +399,11 @@ defmodule Apiary.Swarm.Plan do
   end
 
   defp unique_verifier_key(preferred, used_keys) do
-    candidates = [
-      preferred,
-      "verify",
-      "verify-work",
-      "verify-2",
-      "verify-3",
-      "verify-4",
-      "verify-5"
-    ]
+    suffixes = Stream.map(2..(MapSet.size(used_keys) + 2), &"verify-#{&1}")
 
-    Enum.find(candidates, fn k -> k != "" and not MapSet.member?(used_keys, k) end) ||
-      "verify-end"
+    [preferred, "verify", "verify-work"]
+    |> Stream.concat(suffixes)
+    |> Enum.find(&(not MapSet.member?(used_keys, &1)))
   end
 
   defp synthetic_verifier_task(covers, used_keys) do
@@ -381,8 +476,10 @@ defmodule Apiary.Swarm.Plan do
 
   defp clean(nil, default, _max), do: default
 
-  defp clean(value, _default, max),
-    do: value |> to_string() |> String.slice(0, max) |> String.trim()
+  defp clean(value, default, max) do
+    trimmed = value |> to_string() |> String.slice(0, max) |> String.trim()
+    if trimmed == "", do: default, else: trimmed
+  end
 
   defp string_list(nil), do: []
   defp string_list(value) when is_binary(value), do: [String.slice(value, 0, 120)]

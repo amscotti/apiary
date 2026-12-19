@@ -143,7 +143,7 @@ defmodule Apiary.Board.Envelope do
        do: :ok
 
   defp validate_kind_for_role(kind, :verifier)
-       when kind in [:verify, :status, :search, :question, :critique],
+       when kind in [:verify, :status, :search, :question, :critique, :answer],
        do: :ok
 
   defp validate_kind_for_role(kind, :worker)
@@ -207,7 +207,11 @@ defmodule Apiary.Board.Envelope do
 
   defp normalize_keys(list) when is_list(list) do
     list
-    |> Enum.map(&to_string/1)
+    |> Enum.flat_map(fn
+      b when is_binary(b) -> [b]
+      a when is_atom(a) and not is_nil(a) -> [Atom.to_string(a)]
+      _ -> []
+    end)
     |> Enum.map(&String.trim_leading(&1, "@"))
     |> Enum.map(&String.downcase/1)
     |> Enum.reject(&(&1 in ["all", "group", "board", ""]))
@@ -219,8 +223,8 @@ defmodule Apiary.Board.Envelope do
   @spec derive_taint([taint() | term()]) :: taint()
   def derive_taint(taints) do
     cond do
-      Enum.any?(taints, &(&1 == :derived)) -> :derived
       Enum.any?(taints, &(&1 == :untrusted)) -> :untrusted
+      Enum.any?(taints, &(&1 == :derived)) -> :derived
       true -> :trusted
     end
   end

@@ -63,7 +63,7 @@ defmodule ApiaryWeb.CoreComponents do
       id={@id}
       phx-click={JS.push("lv:clear-flash", value: %{key: @kind}) |> hide("##{@id}")}
       role="alert"
-      class="fixed top-4 right-4 z-50 w-80 sm:w-96"
+      class="fixed top-16 right-4 z-50 w-80 sm:w-96"
       {@rest}
     >
       <div class={[
@@ -926,6 +926,21 @@ defmodule ApiaryWeb.CoreComponents do
       aria-hidden="true"
     >
       <path d="M12.8 9.8A5.2 5.2 0 0 1 6.2 3.2a5.2 5.2 0 1 0 6.6 6.6Z" stroke-linejoin="round" />
+    </svg>
+    """
+  end
+
+  def icon(%{name: "hero-queue-list"} = assigns) do
+    ~H"""
+    <svg
+      viewBox="0 0 20 20"
+      fill="none"
+      stroke="currentColor"
+      stroke-width="1.6"
+      class={@class}
+      aria-hidden="true"
+    >
+      <path d="M3.5 5.5h13M3.5 10h13M3.5 14.5h9" stroke-linecap="round" />
     </svg>
     """
   end

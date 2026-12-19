@@ -3,44 +3,47 @@ defmodule Apiary.Search.Stub do
 
   @behaviour Apiary.Search
 
+  @sources %{
+    mast: %{
+      title: "Why Do Multi-Agent LLM Systems Fail?",
+      url: "https://arxiv.org/abs/2503.13657",
+      snippet: "The MAST taxonomy identifies 14 failure modes across seven frameworks.",
+      summary:
+        "Failures include repeated steps, misalignment between agents and missed stopping conditions.",
+      site: "arXiv",
+      date: "2025-03-18"
+    },
+    handoffs: %{
+      title: "Benchmarking multi-agent architectures",
+      url: "https://www.langchain.com/blog/benchmarking-multi-agent-architectures",
+      snippet: "A supervisor can lose details when relaying a worker's answer.",
+      summary:
+        "Forwarding the original answer helped close the gap in a supervisor vs. swarm benchmark.",
+      site: "LangChain",
+      date: nil
+    },
+    tokens: %{
+      title: "How we built our multi-agent research system",
+      url: "https://www.anthropic.com/engineering/multi-agent-research-system",
+      snippet: "Anthropic reports roughly 15× the tokens of a typical chat interaction.",
+      summary:
+        "Parallel research helped with broad questions, but token usage was about 15× that of chat.",
+      site: "Anthropic",
+      date: "2025-06-13"
+    }
+  }
+
+  def url(key), do: Map.fetch!(@sources, key).url
+
   @impl true
   def search(query, _opts \\ []) do
-    {:ok,
-     [
-       %{
-         title: "Coordination failures in multi-agent LLM systems",
-         url: "https://arxiv.org/abs/2503.13657",
-         snippet: "A taxonomy of 14 failure modes across seven frameworks.",
-         summary:
-           "Step repetition and unawareness of termination dominate; protocol design matters more than model choice.",
-         site: "arXiv",
-         date: "2025-03-18"
-       },
-       %{
-         title: "How we built our multi-agent research system",
-         url: "https://www.anthropic.com/engineering/multi-agent-research-system",
-         snippet: "Orchestrator-worker with isolated context windows.",
-         summary:
-           "90.2% improvement over single-agent on the internal eval at roughly 15x chat token usage.",
-         site: "Anthropic",
-         date: "2025-06-13"
-       },
-       %{
-         title: "Benchmarking multi-agent architectures",
-         url: "https://www.langchain.com/blog/benchmarking-multi-agent-architectures",
-         snippet: "Supervisor vs swarm on τ-bench.",
-         summary: "Supervisor losses traced to paraphrasing; verbatim forwarding fixed the gap.",
-         site: "LangChain",
-         date: "2025-06-01"
-       },
-       %{
-         title: "Search results for #{query}",
-         url: "https://example.com/search?q=#{URI.encode_www_form(query)}",
-         snippet: "Stub result.",
-         summary: "Stub result used when search is disabled.",
-         site: "example.com",
-         date: nil
-       }
-     ]}
+    results =
+      cond do
+        String.contains?(query, "token") -> [@sources.tokens]
+        String.contains?(query, "coordination") -> [@sources.mast, @sources.handoffs]
+        true -> [@sources.mast, @sources.handoffs, @sources.tokens]
+      end
+
+    {:ok, results}
   end
 end

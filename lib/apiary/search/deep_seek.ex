@@ -31,8 +31,15 @@ defmodule Apiary.Search.DeepSeek do
       ] ++ req_opts
 
     case Req.post(base_url <> "/v1/tools/search", opts) do
-      {:ok, %Req.Response{status: 200, body: %{"results" => results}}} ->
-        {:ok, results |> Enum.map(&normalize/1) |> Enum.uniq_by(& &1.url)}
+      {:ok, %Req.Response{status: 200, body: %{"results" => results}}} when is_list(results) ->
+        {:ok,
+         results
+         |> Enum.filter(&is_map/1)
+         |> Enum.map(&normalize/1)
+         |> Enum.uniq_by(&(&1.url || {:no_url, &1.title, &1.snippet}))}
+
+      {:ok, %Req.Response{status: 200, body: resp_body}} ->
+        {:error, {:unexpected_response, redact(resp_body)}}
 
       {:ok, %Req.Response{status: status, body: resp_body}}
       when status in [408, 429] or status >= 500 ->
@@ -74,21 +81,16 @@ defmodule Apiary.Search.DeepSeek do
 
   defp normalize(r) do
     %{
-      title: r["title"] || "(untitled)",
-      url: r["url"],
-      snippet: r["snippet"] || "",
-      summary: r["summary"] || r["snippet"] || "",
-      site: r["site_name"],
-      date: r["date"],
-      authority: r["authority"],
-      score: r["rerank_score"]
+      title: Map.get(r, "title") || "(untitled)",
+      url: Map.get(r, "url"),
+      snippet: Map.get(r, "snippet") || "",
+      summary: Map.get(r, "summary") || Map.get(r, "snippet") || "",
+      site: Map.get(r, "site_name"),
+      date: Map.get(r, "date"),
+      authority: Map.get(r, "authority"),
+      score: Map.get(r, "rerank_score")
     }
   end
 
-  defp redact(reason) do
-    reason
-    |> inspect()
-    |> String.replace(~r/sk-[A-Za-z0-9_-]{10,}/, "sk-***")
-    |> String.slice(0, 400)
-  end
+  defp redact(reason), do: Apiary.Secrets.redact(reason, 400)
 end

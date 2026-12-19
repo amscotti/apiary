@@ -152,6 +152,38 @@ defmodule Apiary.Swarm.PlanTest do
     assert verify.depends_on == ["research"]
   end
 
+  test "rejects a valid-looking graph that would cycle after expanding verifier coverage" do
+    tasks = [
+      %{"key" => "research", "agent" => "scout"},
+      %{"key" => "audit", "agent" => "@verifier", "depends_on" => ["research"]},
+      %{"key" => "draft", "agent" => "maker", "depends_on" => ["audit"]}
+    ]
+
+    assert {:error, [reason]} = Plan.parse(plan_json(%{"tasks" => tasks}))
+    assert reason =~ "draft"
+    assert reason =~ "verifier"
+  end
+
+  test "rejects references to a removed second verifier" do
+    tasks = [
+      %{"key" => "audit", "agent" => "verifier"},
+      %{"key" => "check", "agent" => "verifier"},
+      %{"key" => "draft", "agent" => "maker", "depends_on" => ["check"]}
+    ]
+
+    assert {:error, ["task draft depends on unknown check"]} =
+             Plan.parse(plan_json(%{"tasks" => tasks}))
+  end
+
+  test "synthetic verifier has a unique key even when all usual names are taken" do
+    keys = ~w(verify verify-work verify-2 verify-3 verify-4 verify-5 verify-end)
+    tasks = Enum.map(keys, &%{"key" => &1, "agent" => "maker"})
+
+    assert {:ok, _, verifier} = Plan.parse(plan_json(%{"tasks" => tasks}), length(keys))
+    refute verifier.key in keys
+    assert verifier.depends_on == keys
+  end
+
   test "rejects self-dependencies and cyclic task graphs" do
     self_json =
       plan_json(%{
@@ -205,5 +237,15 @@ defmodule Apiary.Swarm.PlanTest do
     assert {:ok, plan, verify} = Plan.parse(raw, 1)
     assert length(plan.tasks) == 1
     assert verify.agent == "verifier"
+  end
+
+  test "respects configured max_agents above 6 without hidden clamping" do
+    tasks =
+      for i <- 1..7 do
+        %{"key" => "task-#{i}", "agent" => "@agent#{i}", "title" => "Task #{i}"}
+      end
+
+    assert {:ok, plan, _verify} = Plan.parse(plan_json(%{"tasks" => tasks}), 8)
+    assert length(plan.tasks) == 7
   end
 end

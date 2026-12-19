@@ -31,6 +31,7 @@ defmodule Apiary.Application do
   end
 
   defp skip_migrations? do
-    System.get_env("RELEASE_NAME") == nil
+    System.get_env("SKIP_MIGRATIONS") == "true" or
+      Application.get_env(:apiary, :skip_migrations, false)
   end
 end

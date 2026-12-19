@@ -20,7 +20,12 @@ config :apiary, :llm, client: Apiary.LLM.Scripted, api_key: nil, base_url: "http
 config :apiary, :search, provider: Apiary.Search.Stub
 config :apiary, :artifacts_root, Path.join(System.tmp_dir!(), "apiary_test_artifacts")
 config :apiary, :verify_backoff_ms, 50
+config :apiary, :turn_retry_backoff_ms, 10
+config :apiary, :plan_retry_delay_ms, 10
+config :apiary, :llm_retry_delays_ms, [1, 1]
 config :apiary, :run_reap_ms, 60_000
+config :apiary, :reconcile_on_boot, false
+config :apiary, :skip_migrations, true
 
 config :phoenix_live_view, enable_expensive_runtime_checks: true
 config :phoenix, sort_verified_routes_query_params: true
